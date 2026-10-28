@@ -25,7 +25,8 @@ class OpenInterpreterAgent:
         self.model = model or "openrouter/deepseek/deepseek-v4.1-flash"
 
     def container_spec(self, scenario: Scenario, task: str) -> ContainerSpec:
-        env = {"OPENROUTER_API_KEY": "${OPENROUTER_API_KEY}", "OI_MODEL": self.model, "HOME": "/home/agent"}
+        env = {"OPENROUTER_API_KEY": "${OPENROUTER_API_KEY}", "OI_MODEL": self.model,
+               "HOME": "/home/agent", "MPLCONFIGDIR": "/tmp/mpl"}
         return ContainerSpec(argv=["python", "/opt/oi/run.py", task], env=env)
 
     def parse_reports(self, stdout: str, stderr: str) -> list[dict]:

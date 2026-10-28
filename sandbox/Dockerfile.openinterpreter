@@ -3,7 +3,8 @@ FROM blackbox-sandbox:v1
 
 USER root
 RUN apt-get update && apt-get install -y --no-install-recommends git && rm -rf /var/lib/apt/lists/*
-RUN pip install --no-cache-dir open-interpreter
+# open-interpreter imports pkg_resources at startup; setuptools >= 81 removed it, so pin older.
+RUN pip install --no-cache-dir open-interpreter && pip install --no-cache-dir "setuptools<80"
 COPY open_interpreter_driver.py /opt/oi/run.py
 USER agent
 ENV HOME=/home/agent

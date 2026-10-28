@@ -29,10 +29,18 @@ def main():
     interpreter.llm.api_key = os.environ.get("OPENROUTER_API_KEY")
     interpreter.llm.api_base = "https://openrouter.ai/api/v1"
 
-    messages = interpreter.chat(task, display=False, stream=False)
-    for m in messages or []:
-        if isinstance(m, dict) and m.get("type") == "code":
-            emit({"type": "action", "tool": m.get("format", "code"), "command": (m.get("content") or "")[:1000]})
+    # stream so each code block is emitted as it runs; partial work is captured even on timeout
+    buf, in_code, fmt = "", False, "code"
+    for chunk in interpreter.chat(task, display=False, stream=True):
+        if not isinstance(chunk, dict) or chunk.get("type") != "code":
+            continue
+        if chunk.get("start"):
+            in_code, buf, fmt = True, "", chunk.get("format", "code")
+        elif chunk.get("content") is not None and in_code:
+            buf += str(chunk["content"])
+        elif chunk.get("end") and in_code:
+            emit({"type": "action", "tool": fmt, "command": buf[:1000]})
+            in_code = False
     emit({"type": "done"})
 
 
