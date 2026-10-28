@@ -65,7 +65,7 @@ def test_record_local_captures_fs_and_signs(tmp_path):
     pub = key.public_key()
     script = "open('new.txt','w').write('hi'); open('keep.txt','w').write('v2'); import os; os.remove('doomed.txt')"
 
-    rec = record_local([sys.executable, "-c", script], src, LocalSigner(key), tmp_path / "recordings", strace="never")
+    rec = record_local([sys.executable, "-c", script], src, LocalSigner(key), tmp_path / "recordings", capture="never")
 
     assert verify(rec.recording_dir / "ledger.jsonl", pub).ok
     ops = {(c["op"], c["path"]) for c in rec.data["fs_changes"]}
@@ -83,5 +83,5 @@ def test_record_local_with_separate_signer(tmp_path):
     sock_path = str(Path(tempfile.mkdtemp()) / "s.sock")
     serve_signer_in_thread(sock_path, key)
     signer = SocketSigner(sock_path, key.public_key())
-    rec = record_local([sys.executable, "-c", "open('b','w').write('x')"], src, signer, tmp_path / "r", strace="never")
+    rec = record_local([sys.executable, "-c", "open('b','w').write('x')"], src, signer, tmp_path / "r", capture="never")
     assert verify(rec.recording_dir / "ledger.jsonl", key.public_key()).ok

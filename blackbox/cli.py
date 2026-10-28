@@ -164,10 +164,10 @@ def cmd_record_local(args) -> int:
         return 2
     rec = record_local(
         argv, Path(args.workspace), signer, Path(args.out),
-        strace="never" if args.no_strace else "auto", tsa_url=args.tsa,
+        capture=args.capture, tsa_url=args.tsa,
     )
     print(f"recording: {rec.recording_dir}")
-    print(f"fs changes: {len(rec.data['fs_changes'])}  processes: {len(rec.data['processes'])}  strace: {rec.data['strace']}")
+    print(f"fs changes: {len(rec.data['fs_changes'])}  processes: {len(rec.data['processes'])}  capture: {rec.data['capture']}")
     if rec.data.get("timestamp"):
         t = rec.data["timestamp"]
         print(f"timestamp: {'granted by ' + t['tsa_url'] if t['granted'] else 'not granted (' + str(t.get('error')) + ')'}")
@@ -302,7 +302,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--key", help="in-process signing key (no separation)")
     p.add_argument("--signer-socket", help="AF_UNIX socket of a separate signer process")
     p.add_argument("--pub", help="public key of the signer (with --signer-socket)")
-    p.add_argument("--no-strace", action="store_true")
+    p.add_argument("--capture", choices=["auto", "strace", "ebpf", "never"], default="auto")
     p.add_argument("--tsa", help="RFC 3161 TSA URL to timestamp the checkpoint")
     p.add_argument("command", nargs=argparse.REMAINDER, help="-- <argv...> to run")
     p.set_defaults(func=cmd_record_local)

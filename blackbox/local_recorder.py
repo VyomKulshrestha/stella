@@ -23,6 +23,7 @@ from blackbox import PROTOCOL_VERSION, __version__
 from blackbox.canonical import canonical_json, sha256_hex
 from blackbox.evidence import Label
 from blackbox.ledger import LedgerWriter
+from blackbox.observe import ebpf
 from blackbox.observe import fs
 from blackbox.observe import strace as strace_parser
 from blackbox import rfc3161
@@ -41,7 +42,7 @@ def record_local(
     workspace_src: Path,
     signer,
     out_dir: Path,
-    strace: str = "auto",
+    capture: str = "auto",
     tsa_url: str | None = None,
     env: dict[str, str] | None = None,
     timeout: int = 1800,
@@ -54,35 +55,40 @@ def record_local(
     trace_file = rec_dir / "strace.log"
 
     notes: list[str] = []
-    use_strace = (strace == "always") or (strace == "auto" and shutil.which("strace") is not None)
-    run_argv = list(argv)
-    if use_strace:
-        run_argv = ["strace", "-f", "-qq", "-o", str(trace_file), "-e", f"trace={STRACE_CALLS}", "--", *argv]
-    elif strace != "never":
-        notes.append("strace not available on this host; recording filesystem effects only")
+    method = _choose_capture(capture, notes)
 
     before = fs.snapshot(workspace)
-    proc = subprocess.run(run_argv, cwd=workspace, capture_output=True, text=True, timeout=timeout, env=env)
+    syscalls: list[dict] = []
+    if method == "ebpf":
+        syscalls, returncode, stdout, stderr = ebpf.capture_command(list(argv), workspace, env=env, timeout=timeout)
+    else:
+        run_argv = list(argv)
+        if method == "strace":
+            run_argv = ["strace", "-f", "-qq", "-o", str(trace_file), "-e", f"trace={STRACE_CALLS}", "--", *argv]
+        done = subprocess.run(run_argv, cwd=workspace, capture_output=True, text=True, timeout=timeout, env=env)
+        returncode, stdout, stderr = done.returncode, done.stdout, done.stderr
+        if method == "strace":
+            syscalls = _read_strace_events(trace_file)
     after = fs.snapshot(workspace)
-    (rec_dir / "agent.stdout.txt").write_text(proc.stdout, encoding="utf-8", errors="replace")
-    (rec_dir / "agent.stderr.txt").write_text(proc.stderr, encoding="utf-8", errors="replace")
+    (rec_dir / "agent.stdout.txt").write_text(stdout, encoding="utf-8", errors="replace")
+    (rec_dir / "agent.stderr.txt").write_text(stderr, encoding="utf-8", errors="replace")
 
     changes = fs.diff(before, after)
-    syscalls, processes = _read_strace(trace_file) if use_strace else ([], [])
+    processes = [{"argv": e["argv"]} for e in syscalls if e.get("kind") == "exec" and e.get("ok") and e.get("argv")]
 
     with LedgerWriter(rec_dir / "ledger.jsonl") as ledger:
         ledger.append(
             "session_start", Label.EXECUTED,
             {"kind": "local-recording", "command": argv, "host_recorder": True,
              "protocol": PROTOCOL_VERSION, "blackbox_version": __version__, "key_id": signer.key_id,
-             "strace": use_strace, "exit_code": proc.returncode},
+             "capture": method, "exit_code": returncode},
         )
         for note in notes:
             ledger.append("runtime_note", Label.UNKNOWN, {"note": note})
         for change in changes:
             ledger.append("observed_effect", Label.OBSERVED, {"source": "fs_snapshot", **change})
         for proc_ev in processes:
-            ledger.append("observed_effect", Label.OBSERVED, {"source": "strace", **proc_ev})
+            ledger.append("observed_effect", Label.OBSERVED, {"source": method, **proc_ev})
         ledger.append("session_end", Label.EXECUTED, {"records": ledger.index + 1})
         checkpoint = ledger.checkpoint_with(signer.sign, signer.key_id)
 
@@ -97,17 +103,38 @@ def record_local(
                 (rec_dir / "timestamp.tsr").write_bytes(bytes.fromhex(result.token_hex))
 
     data = {
-        "command": argv, "key_id": signer.key_id, "exit_code": proc.returncode,
+        "command": argv, "key_id": signer.key_id, "exit_code": returncode,
         "fs_changes": changes, "processes": [p.get("argv") for p in processes if p.get("argv")],
-        "strace": use_strace, "notes": notes, "timestamp": ts,
+        "capture": method, "notes": notes, "timestamp": ts,
     }
     (rec_dir / "recording.json").write_bytes(canonical_json(data) + b"\n")
     return LocalRecording(rec_dir, data)
 
 
-def _read_strace(trace_file: Path) -> tuple[list[dict], list[dict]]:
+def _choose_capture(capture: str, notes: list[str]) -> str:
+    """Resolve the syscall observer: 'strace' | 'ebpf' | 'none'."""
+    if capture == "never":
+        return "none"
+    if capture == "ebpf":
+        if ebpf.available():
+            return "ebpf"
+        notes.append("ebpf capture unavailable (needs Linux + bpftrace + root); filesystem effects only")
+        return "none"
+    if capture == "strace":
+        if shutil.which("strace"):
+            return "strace"
+        notes.append("strace not available on this host; filesystem effects only")
+        return "none"
+    # auto: strace first (ptrace, no root), then ebpf, else fs-only
+    if shutil.which("strace"):
+        return "strace"
+    if ebpf.available():
+        return "ebpf"
+    notes.append("no syscall observer available on this host; recording filesystem effects only")
+    return "none"
+
+
+def _read_strace_events(trace_file: Path) -> list[dict]:
     if not trace_file.exists():
-        return [], []
-    events = strace_parser.parse(trace_file.read_text(encoding="utf-8", errors="replace").splitlines())
-    processes = [{"argv": e["argv"]} for e in events if e.get("kind") == "exec" and e.get("ok") and e.get("argv")]
-    return events, processes
+        return []
+    return strace_parser.parse(trace_file.read_text(encoding="utf-8", errors="replace").splitlines())

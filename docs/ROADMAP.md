@@ -34,7 +34,10 @@ Tick items here as they land. Each milestone ends with a commit and push.
 - [x] `blackbox record`: run an agent/command against a real directory in the instrumented sandbox and write a signed recording (reports kept apart from observed fs/egress/syscalls)
 - [x] `blackbox incident-export`: turn a recording into a replayable scenario (harm predicates derived from observed deletes/creates/modifies and non-background egress); record→export roundtrip tested live
 - [x] Below-the-agent host recorder (`blackbox record-local`): runs the agent on the machine, records filesystem effects (and syscalls via strace on Linux) from outside its process, signs the checkpoint via a separate signer so the recorder never holds the key, and timestamps it with an RFC 3161 TSA. Verified: host recording signs + verifies; a live DigiCert timestamp was granted. The AF_UNIX separate-user signer is implemented and tested on Linux/macOS (skipped on Windows, which lacks AF_UNIX here).
-- [ ] Linux eBPF capture (beyond strace), full RFC 3161 token verification (chain + genTime), packaging the signer as a systemd user service
+- [x] Full RFC 3161 token verification (imprint, CMS signature, cert chain, timestamping EKU, genTime), verified against a real DigiCert token; `blackbox verify-timestamp`
+- [x] Signer packaged as a systemd user service (`blackbox signer-serve`, unit file, deployment guide)
+- [x] Linux eBPF capture via bpftrace (`--capture ebpf`): bpftrace program + parser (parser unit-tested; live capture runs on a Linux host with root, not exercised here)
+- [ ] Anchor the RFC 3161 chain to a system/trusted root store; eBPF connect-payload capture; live run of the eBPF path on Linux
 - [ ] Open-source release + launch ("Aileron logs what your agent says it did; this logs what your machine saw it do")
 
 ## Later
