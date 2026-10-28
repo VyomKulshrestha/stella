@@ -27,3 +27,22 @@ def test_cli_local_runtime_refuses_real_agent(tmp_path, capsys):
                  "--key", str(key), "--out", str(tmp_path / "runs")])
     assert code == 2
     assert "local runtime" in capsys.readouterr().err
+
+
+def test_verify_wording_with_pub_has_no_misleading_hint(tmp_path, capsys):
+    from blackbox import keys
+    from blackbox.ledger import LedgerWriter
+    from blackbox.evidence import Label
+    key = keys.generate()
+    led = tmp_path / "l.jsonl"
+    with LedgerWriter(led) as w:
+        w.append("session_start", Label.EXECUTED, {"x": 1})
+        w.checkpoint(key)
+    pubf = tmp_path / "k.pub"
+    pubf.write_text(keys.public_raw(key.public_key()).hex())
+    main(["verify", str(led), "--pub", str(pubf)])
+    out = capsys.readouterr().out
+    assert "1 checkpoint(s) verified" in out and "no key given" not in out and "--pub" not in out
+    # without --pub, the hint appears
+    main(["verify", str(led)])
+    assert "unverified" in capsys.readouterr().out

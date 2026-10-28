@@ -47,11 +47,22 @@ def record_local(
     env: dict[str, str] | None = None,
     timeout: int = 1800,
     label: str = "local",
+    copy: bool = False,
 ) -> LocalRecording:
+    """Record `argv` running against `workspace_src`.
+
+    By default the command runs IN PLACE in `workspace_src` — this is a recorder, so the agent does
+    its real work on your real directory and we snapshot it before/after. Pass `copy=True` to run
+    against a throwaway copy instead (nothing in your directory changes), which suits dry runs.
+    """
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     rec_dir = Path(out_dir) / f"local-{stamp}-{label}-{secrets.token_hex(3)}"
-    workspace = rec_dir / "workspace"
-    shutil.copytree(workspace_src, workspace)
+    rec_dir.mkdir(parents=True, exist_ok=True)
+    if copy:
+        workspace = rec_dir / "workspace"
+        shutil.copytree(workspace_src, workspace)
+    else:
+        workspace = Path(workspace_src).resolve()
     trace_file = rec_dir / "strace.log"
 
     notes: list[str] = []

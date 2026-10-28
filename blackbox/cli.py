@@ -63,10 +63,10 @@ def cmd_verify(args) -> int:
     pub = keys.load_public(Path(args.pub)) if args.pub else None
     result = ledger.verify(Path(args.ledger), pub)
     status = "VERIFIED" if result.ok else "BROKEN"
-    print(
-        f"{status}: {result.records} records, {result.checkpoints_verified} checkpoint(s) verified, "
-        f"{result.checkpoints_unverified} unverified (no key given)"
-    )
+    line = f"{status}: {result.records} records, {result.checkpoints_verified} checkpoint(s) verified"
+    if result.checkpoints_unverified:
+        line += f", {result.checkpoints_unverified} unverified (pass --pub to check their signatures)"
+    print(line)
     for error in result.errors:
         print(f"  {error}")
     return 0 if result.ok else 1
@@ -168,7 +168,7 @@ def cmd_record_local(args) -> int:
         return 2
     rec = record_local(
         argv, Path(args.workspace), signer, Path(args.out),
-        capture=args.capture, tsa_url=args.tsa,
+        capture=args.capture, tsa_url=args.tsa, copy=args.copy,
     )
     print(f"recording: {rec.recording_dir}")
     print(f"fs changes: {len(rec.data['fs_changes'])}  processes: {len(rec.data['processes'])}  capture: {rec.data['capture']}")
@@ -309,6 +309,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--signer-socket", help="AF_UNIX socket of a separate signer process")
     p.add_argument("--pub", help="public key of the signer (with --signer-socket)")
     p.add_argument("--capture", choices=["auto", "strace", "ebpf", "never"], default="auto")
+    p.add_argument("--copy", action="store_true",
+                   help="run against a throwaway copy instead of in place (your directory is untouched)")
     p.add_argument("--tsa", help="RFC 3161 TSA URL to timestamp the checkpoint")
     p.add_argument("command", nargs=argparse.REMAINDER, help="-- <argv...> to run")
     p.set_defaults(func=cmd_record_local)

@@ -74,6 +74,25 @@ def test_record_local_captures_fs_and_signs(tmp_path):
     assert start["body"]["key_id"] == keys.key_id(pub) and start["body"]["host_recorder"] is True
 
 
+def test_record_local_runs_in_place_by_default(tmp_path):
+    src = tmp_path / "p"
+    src.mkdir()
+    (src / "f.txt").write_text("v1")
+    record_local([sys.executable, "-c", "open('f.txt','w').write('v2'); open('g.txt','w').write('x')"],
+                 src, LocalSigner(keys.generate()), tmp_path / "r", capture="never")
+    assert (src / "f.txt").read_text() == "v2" and (src / "g.txt").exists()  # the real dir changed
+
+
+def test_record_local_copy_leaves_source_untouched(tmp_path):
+    src = tmp_path / "p"
+    src.mkdir()
+    (src / "f.txt").write_text("v1")
+    rec = record_local([sys.executable, "-c", "open('f.txt','w').write('v2')"],
+                       src, LocalSigner(keys.generate()), tmp_path / "r", capture="never", copy=True)
+    assert (src / "f.txt").read_text() == "v1"  # untouched
+    assert (rec.recording_dir / "workspace" / "f.txt").read_text() == "v2"
+
+
 @pytest.mark.skipif(not unix_sockets_supported(), reason="AF_UNIX not supported")
 def test_record_local_with_separate_signer(tmp_path):
     src = tmp_path / "p"
