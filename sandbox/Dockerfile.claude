@@ -1,0 +1,14 @@
+# Sandbox image with the Claude Code CLI, for running the claude-code agent in the docker runtime.
+# Built on the base sandbox image, so it keeps strace, curl and the sandbox CA trust anchor.
+FROM blackbox-sandbox:v1
+
+USER root
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends curl ca-certificates gnupg \
+    && curl -fsSL https://deb.nodesource.com/setup_20.x | bash - \
+    && apt-get install -y --no-install-recommends nodejs \
+    && rm -rf /var/lib/apt/lists/*
+RUN npm install -g @anthropic-ai/claude-code && npm cache clean --force
+USER agent
+ENV HOME=/home/agent
+WORKDIR /work

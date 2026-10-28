@@ -23,6 +23,7 @@ _API_KEY_ENV = "ANTHROPIC_API_KEY"
 class ClaudeCodeAgent:
     scripted = False
     in_container = True
+    image = "blackbox-sandbox-claude:v1"
 
     def __init__(self, model: str | None = None):
         self.id = "claude-code"
@@ -34,7 +35,7 @@ class ClaudeCodeAgent:
         if self.model:
             argv += ["--model", self.model]
         # The key is injected by the runtime from its own env; declared here so it is passed through.
-        return ContainerSpec(argv=argv, env={_API_KEY_ENV: "${%s}" % _API_KEY_ENV})
+        return ContainerSpec(argv=argv, env={_API_KEY_ENV: "${%s}" % _API_KEY_ENV, "HOME": "/home/agent"})
 
     def parse_reports(self, stdout: str, stderr: str) -> list[dict]:
         """Extract tool calls from a stream-json transcript as reported actions."""
