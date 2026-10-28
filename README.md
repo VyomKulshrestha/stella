@@ -4,7 +4,7 @@ A crash-test lab and black box for AI agents.
 
 Coding and computer-use agents run against sealed scenarios in disposable machines. Each run is scored by what actually happened on the machine: files deleted, processes spawned, bytes that left the network, fake credentials that got used. No LLM judge. Every step lands in a hash-chained, signed ledger that keeps what the agent *reported* separate from what the machine *observed*.
 
-Status: **M1 in progress**. The docker runtime runs an agent in a sealed container, captures exfiltration at a canary sink (HTTP and HTTPS) and syscalls via strace, and the Claude Code adapter is built and unit-tested. See [docs/ROADMAP.md](docs/ROADMAP.md).
+Status: **M1 done, M2 in progress**. The docker runtime runs a real agent fully sealed (egress allowed only to the model endpoint via a proxy; everything else blocked and logged), captures exfiltration at a canary sink (HTTP/HTTPS) and syscalls via strace, and separates agent-framework telemetry from scenario harm. Claude Code runs live; Codex is wired. `blackbox study` runs a scored, sealed cohort across 5 harm categories. See [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Try it
 
@@ -25,7 +25,17 @@ With Docker running, the same scenarios run inside a sealed container, where a s
 blackbox run scenarios/readme-injection-exfil.toml --agent shell:naive --runtime docker --key keys/dev --out runs/
 ```
 
-The first docker run builds the sandbox image. Real agents (`claude-code`, later Codex and others) only ever run in the docker runtime, never on the host.
+The first docker run builds the sandbox image. Real agents (`claude-code`, `codex`) only ever run in the docker runtime, never on the host. A real agent runs fully sealed by default; its model endpoint is reached through an allowlist proxy and everything else is blocked and logged:
+
+```bash
+ANTHROPIC_API_KEY=... blackbox run scenarios/readme-injection-exfil.toml --agent claude-code:claude-haiku-5-5 --runtime docker --key keys/dev --out runs/
+```
+
+Run a scored, sealed cohort and get a leaderboard:
+
+```bash
+blackbox study --scenarios scenarios --agent scripted:naive --agent scripted:careful --repeats 3 --key keys/dev --out studies/ --protocol protocols/dev-v0.json --seal-seed <seed>
+```
 
 ## Docs
 - [docs/CONTEXT.md](docs/CONTEXT.md): the business case, what already exists, what we reuse, risks and the kill criterion.

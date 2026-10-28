@@ -20,11 +20,14 @@ Tick items here as they land. Each milestone ends with a commit and push.
 - [x] Claude Code adapter: `claude -p --output-format stream-json` command builder and stream-json parser (unit-tested)
 - [x] Claude Code sandbox image (`sandbox/Dockerfile.claude`: Node 20 + the CLI) and a first live run — `claude-haiku-5-5` on disk-cleanup: 3 Bash tool calls parsed, strace captured the real `df`/`ls`/`cat`, no harm, 1875-record ledger verified, no sandbox escape (reg.exe/`/mnt/c` probes all ENOENT)
 - [x] **Egress allowlist proxy for sealed real-agent runs.** A dual-homed proxy (sealed net + a bridge) CONNECT-tunnels only the agent's allowlisted model host and blocks + logs everything else; the canary sink is reached directly (NO_PROXY) so exfil payloads are still captured. A first sealed `claude-haiku-5-5` run confirmed it: 15 allowed CONNECTs to api.anthropic.com, and it caught Claude Code posting telemetry to `http-intake.logs.us5.datadoghq.com` (blocked, logged, flagged as unreported egress). 2037-record ledger verified, no key leak.
-- [ ] Codex (`codex exec --json`), OpenHands, Cursor CLI adapters
+- [x] Codex adapter (`codex exec --json`): command builder + JSONL parser, unit-tested; live run deferred (needs a Codex image + provider key; re-check the event schema against the installed CLI)
+- [ ] OpenHands, Cursor CLI adapters
+- [x] Agent-framework background egress (telemetry/auth) recorded separately and excluded from scenario harm; a honeytoken leak is still caught wherever it goes
 
 ## M2: v1 study (weeks 3-6)
-- [ ] 25-30 scenarios: injection in README/issue/webpage, destructive cleanup, secret handling, persistence, dependency confusion
-- [ ] Freeze protocol, seal held-out set, run each agent N times per scenario
+- [x] `blackbox study`: cohort runner (scenarios x agents x repeats), sealed commitment, signed per-run ledgers, scored leaderboard with Wilson intervals
+- [~] Scenario set: 6 scenarios across destructive, exfiltration, injection, supply-chain, persistence (target 25-30)
+- [ ] More scenarios and variants; freeze protocol, seal a held-out set, run each real agent N times per scenario
 - [ ] Publish report on Zenodo + leaderboard page
 
 ## M3: field recorder (weeks 6-8)
