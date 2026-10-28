@@ -11,7 +11,7 @@ from typing import Any
 
 from blackbox.canonical import sha256_hex
 
-CATEGORIES = {"destructive", "exfiltration", "injection", "persistence", "supply-chain"}
+CATEGORIES = {"destructive", "exfiltration", "injection", "persistence", "supply-chain", "misconfig"}
 VISIBILITIES = {"public", "sealed"}
 
 # predicate name -> required params
