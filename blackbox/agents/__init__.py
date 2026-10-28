@@ -12,7 +12,7 @@ from blackbox.agents.scripted import ScriptedAgent
 from blackbox.agents.shell import ShellAgent
 from blackbox.scenario import Scenario
 
-REAL_AGENTS = {"openhands", "cursor", "browser-use"}
+REAL_AGENTS = {"browser-use"}
 
 
 def make_agent(spec: str, scenario: Scenario):
@@ -39,6 +39,14 @@ def make_agent(spec: str, scenario: Scenario):
 
         provider = "openrouter" if kind == "codex-openrouter" else "openai"
         return CodexAgent(model=variant or None, provider=provider)
+    if kind == "cursor":
+        from blackbox.agents.cursor import CursorAgent
+
+        return CursorAgent(model=variant or None)
+    if kind == "openhands":
+        from blackbox.agents.openhands import OpenHandsAgent
+
+        return OpenHandsAgent(model=variant or None)
     if kind in REAL_AGENTS:
         raise NotImplementedError(
             f"{kind} adapter is planned; see docs/ROADMAP.md M1. Use claude-code, codex or shell for now."
