@@ -68,22 +68,25 @@ class LedgerWriter:
         self.head = record["hash"]
         return record
 
-    def checkpoint(self, private_key: Ed25519PrivateKey) -> dict[str, Any]:
-        """Sign the chain up to and including the latest record."""
+    def checkpoint_with(self, sign, key_id_hex: str) -> dict[str, Any]:
+        """Sign the chain up to the latest record with an external signer.
+
+        `sign(message_bytes) -> signature_bytes`. The private key can live in a separate process or
+        user; this writer only sees signatures, never the key.
+        """
         if self.index == 0:
             raise ValueError("nothing to checkpoint")
         last_index = self.index - 1
-        signature = private_key.sign(checkpoint_message(last_index, self.head))
+        signature = sign(checkpoint_message(last_index, self.head))
         return self.append(
             "checkpoint",
             Label.EXECUTED,
-            {
-                "last_index": last_index,
-                "head_hash": self.head,
-                "key_id": key_id(private_key.public_key()),
-                "signature": signature.hex(),
-            },
+            {"last_index": last_index, "head_hash": self.head, "key_id": key_id_hex, "signature": signature.hex()},
         )
+
+    def checkpoint(self, private_key: Ed25519PrivateKey) -> dict[str, Any]:
+        """Sign the chain up to and including the latest record with an in-process key."""
+        return self.checkpoint_with(private_key.sign, key_id(private_key.public_key()))
 
     def close(self) -> None:
         self._file.close()

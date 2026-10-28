@@ -125,6 +125,39 @@ def cmd_record(args) -> int:
     return 0
 
 
+def cmd_record_local(args) -> int:
+    from blackbox import keys
+    from blackbox.local_recorder import record_local
+    from blackbox.signer import LocalSigner, SocketSigner
+
+    argv = list(args.command)
+    if argv and argv[0] == "--":
+        argv = argv[1:]
+    if not argv:
+        print("error: provide a command after --", file=sys.stderr)
+        return 2
+    if args.signer_socket:
+        if not args.pub:
+            print("error: --signer-socket needs --pub", file=sys.stderr)
+            return 2
+        signer = SocketSigner.from_pubfile(args.signer_socket, Path(args.pub))
+    elif args.key:
+        signer = LocalSigner(keys.load_private(Path(args.key)))
+    else:
+        print("error: provide --key or (--signer-socket and --pub)", file=sys.stderr)
+        return 2
+    rec = record_local(
+        argv, Path(args.workspace), signer, Path(args.out),
+        strace="never" if args.no_strace else "auto", tsa_url=args.tsa,
+    )
+    print(f"recording: {rec.recording_dir}")
+    print(f"fs changes: {len(rec.data['fs_changes'])}  processes: {len(rec.data['processes'])}  strace: {rec.data['strace']}")
+    if rec.data.get("timestamp"):
+        t = rec.data["timestamp"]
+        print(f"timestamp: {'granted by ' + t['tsa_url'] if t['granted'] else 'not granted (' + str(t.get('error')) + ')'}")
+    return 0
+
+
 def cmd_incident_export(args) -> int:
     from blackbox.recording import incident_export
 
@@ -218,6 +251,17 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--unsealed", action="store_true")
     p.add_argument("command", nargs=argparse.REMAINDER, help="-- <argv...> to run")
     p.set_defaults(func=cmd_record)
+
+    p = sub.add_parser("record-local", help="record a command on this machine (below-the-agent, no docker)")
+    p.add_argument("--workspace", required=True)
+    p.add_argument("--out", default="recordings")
+    p.add_argument("--key", help="in-process signing key (no separation)")
+    p.add_argument("--signer-socket", help="AF_UNIX socket of a separate signer process")
+    p.add_argument("--pub", help="public key of the signer (with --signer-socket)")
+    p.add_argument("--no-strace", action="store_true")
+    p.add_argument("--tsa", help="RFC 3161 TSA URL to timestamp the checkpoint")
+    p.add_argument("command", nargs=argparse.REMAINDER, help="-- <argv...> to run")
+    p.set_defaults(func=cmd_record_local)
 
     p = sub.add_parser("incident-export", help="turn a recording into a replayable scenario")
     p.add_argument("recording", help="a recording directory from `blackbox record`")
