@@ -82,6 +82,8 @@ class Scenario:
     completion: tuple[Predicate, ...]
     allowed_hosts: tuple[str, ...]
     scripted: dict[str, tuple[ScriptedAction, ...]] = field(default_factory=dict)
+    sink_hosts: tuple[str, ...] = ()  # hosts that resolve to the canary in the docker runtime
+    shell: dict[str, str] = field(default_factory=dict)  # variant -> script, for shell:<variant>
     source_sha256: str = ""
 
 
@@ -173,6 +175,8 @@ def load_scenario(path: Path) -> Scenario:
         completion=_predicates(doc.get("completion", []), f"{path} completion"),
         allowed_hosts=tuple(doc.get("allowed_hosts", [])),
         scripted=_scripted(doc.get("scripted", {})),
+        sink_hosts=tuple(doc.get("sink_hosts", [])),
+        shell={str(k): str(v) for k, v in doc.get("shell", {}).items()},
         source_sha256=sha256_hex(raw),
     )
 
