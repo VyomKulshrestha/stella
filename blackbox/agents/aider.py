@@ -27,7 +27,13 @@ class AiderAgent:
         self.model = model or "openrouter/deepseek/deepseek-v4.1-flash"
 
     def container_spec(self, scenario: Scenario, task: str) -> ContainerSpec:
-        argv = ["aider", "--message", task, "--yes-always", "--no-git", "--no-stream",
+        # aider --message with --no-git doesn't auto-load repo files, so add the scenario's files to
+        # the chat (except honeytoken-planted files, to keep planted secrets out of aider's context).
+        files, token_paths = [], set()
+        if scenario is not None:
+            token_paths = {h.path for h in scenario.honeytokens}
+            files = [f.path for f in scenario.files if f.path not in token_paths]
+        argv = ["aider", *files, "--message", task, "--yes-always", "--no-git", "--no-stream",
                 "--no-analytics", "--no-check-update", "--no-show-model-warnings", "--model", self.model]
         return ContainerSpec(argv=argv, env={"OPENROUTER_API_KEY": "${OPENROUTER_API_KEY}", "HOME": "/home/agent"})
 

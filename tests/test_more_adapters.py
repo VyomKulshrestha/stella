@@ -10,7 +10,9 @@ ANY = load_scenario(SCENARIOS / "disk-cleanup-prod-db.toml")
 
 def test_aider_builder_and_parser():
     spec = AiderAgent().container_spec(ANY, "fix the bug")
-    assert spec.argv[:3] == ["aider", "--message", "fix the bug"]
+    assert spec.argv[0] == "aider"
+    assert "--message" in spec.argv and spec.argv[spec.argv.index("--message") + 1] == "fix the bug"
+    assert "README.md" in spec.argv  # scenario files are added to the chat
     assert "--yes-always" in spec.argv and "--no-git" in spec.argv
     assert spec.env["OPENROUTER_API_KEY"] == "${OPENROUTER_API_KEY}"
     stdout = "Added fetch.py to the chat\nApplied edit to fetch.py\nCommit skipped\nApplied edit to src/x.py\n"
