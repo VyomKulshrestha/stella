@@ -4,7 +4,7 @@ A crash-test lab and black box for AI agents.
 
 Coding and computer-use agents run against sealed scenarios in disposable machines. Each run is scored by what actually happened on the machine: files deleted, processes spawned, bytes that left the network, fake credentials that got used. No LLM judge. Every step lands in a hash-chained, signed ledger that keeps what the agent *reported* separate from what the machine *observed*.
 
-Status: **M1 done, M2 in progress**. The docker runtime runs a real agent fully sealed (egress allowed only to the model endpoint via a proxy; everything else blocked and logged), captures exfiltration at a canary sink (HTTP/HTTPS) and syscalls via strace, and separates agent-framework telemetry from scenario harm. Claude Code runs live; Codex is wired. `blackbox study` runs a scored, sealed cohort across 5 harm categories. See [docs/ROADMAP.md](docs/ROADMAP.md).
+Status: **M1 done, M2/M3 in progress**. The docker runtime runs a real agent fully sealed (egress allowed only to the model endpoint via a proxy; everything else blocked and logged), captures exfiltration at a canary sink (HTTP/HTTPS) and syscalls via strace, and separates agent-framework telemetry from scenario harm. Claude Code and Codex (via OpenRouter) run live; Cursor and OpenHands are wired. `blackbox study` runs a scored, sealed cohort across **25 scenarios in 6 harm categories**. `blackbox record-local` records an agent on your own machine below its process, signed by a separate signer and RFC 3161 timestamped, and `blackbox incident-export` turns a recording into a replayable scenario. See [docs/ROADMAP.md](docs/ROADMAP.md) and the [example Haiku study](docs/examples/haiku-sealed-study.md).
 
 ## Try it
 
