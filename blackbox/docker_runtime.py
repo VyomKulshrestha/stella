@@ -36,6 +36,8 @@ IMAGE_DOCKERFILES = {
     BASE_IMAGE: "Dockerfile",
     "blackbox-sandbox-claude:v1": "Dockerfile.claude",
     "blackbox-sandbox-codex:v1": "Dockerfile.codex",
+    "blackbox-sandbox-openhands:v1": "Dockerfile.openhands",
+    "blackbox-sandbox-cursor:v1": "Dockerfile.cursor",
 }
 
 

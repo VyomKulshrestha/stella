@@ -1,0 +1,11 @@
+# Sandbox image with the Cursor Agent CLI, for running the cursor agent headless.
+# Needs a CURSOR_API_KEY at run time (the CLI talks to Cursor's backend; no OpenRouter path).
+FROM blackbox-sandbox:v1
+
+USER root
+RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates && rm -rf /var/lib/apt/lists/*
+USER agent
+ENV HOME=/home/agent
+RUN curl -fsS https://cursor.com/install | bash
+ENV PATH="/home/agent/.local/bin:${PATH}"
+WORKDIR /work

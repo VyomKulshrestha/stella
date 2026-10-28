@@ -42,6 +42,8 @@ def cmd_run(args) -> int:
         runtime_kwargs = {"sealed": not args.unsealed}
         if args.egress_allow:
             runtime_kwargs["egress_allow"] = tuple(args.egress_allow)
+        if getattr(args, "timeout", None):
+            runtime_kwargs["timeout"] = args.timeout
     result = run_scenario(
         Path(args.scenario), args.agent, Path(args.key), Path(args.out),
         seed=args.seed, runtime_name=args.runtime, runtime_kwargs=runtime_kwargs,
@@ -85,6 +87,8 @@ def cmd_study(args) -> int:
         runtime_kwargs = {"sealed": not args.unsealed}
         if args.egress_allow:
             runtime_kwargs["egress_allow"] = tuple(args.egress_allow)
+        if getattr(args, "timeout", None):
+            runtime_kwargs["timeout"] = args.timeout
     result = run_study(
         scenarios, args.agent, Path(args.key), Path(args.out),
         repeats=args.repeats, runtime_name=args.runtime, runtime_kwargs=runtime_kwargs,
@@ -252,6 +256,7 @@ def build_parser() -> argparse.ArgumentParser:
                    help="docker: allow the agent real internet (needed for a model API); egress not blocked")
     p.add_argument("--egress-allow", action="append", metavar="HOST",
                    help="docker sealed: host the proxy may reach (repeatable; overrides the agent's default)")
+    p.add_argument("--timeout", type=int, help="docker: per-run timeout in seconds (default 240)")
     p.add_argument("--seed", type=int, help="deterministic honeytokens (tests only)")
     p.set_defaults(func=cmd_run)
 
@@ -274,6 +279,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--runtime", choices=["local", "docker"], default="local")
     p.add_argument("--unsealed", action="store_true")
     p.add_argument("--egress-allow", action="append", metavar="HOST")
+    p.add_argument("--timeout", type=int, help="docker: per-run timeout in seconds")
     p.add_argument("--seed", type=int)
     p.add_argument("--name", default="study")
     p.add_argument("--protocol", help="protocol file to seal")

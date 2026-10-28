@@ -10,15 +10,20 @@ ANY = load_scenario(SCENARIOS / "disk-cleanup-prod-db.toml")
 
 def test_cursor_builder_and_parser():
     spec = CursorAgent(model="auto").container_spec(ANY, "fix it")
-    assert spec.argv[:4] == ["cursor-agent", "-p", "fix it", "--output-format"]
-    assert "stream-json" in spec.argv and spec.env["CURSOR_API_KEY"] == "${CURSOR_API_KEY}"
+    assert spec.argv[0] == "cursor-agent" and spec.argv[-1] == "fix it"
+    assert "--print" in spec.argv and "--force" in spec.argv and "stream-json" in spec.argv
+    assert spec.env["CURSOR_API_KEY"] == "${CURSOR_API_KEY}"
+    # the real cursor-agent stream-json shape (verified live)
     stream = "\n".join([
-        '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Shell","input":{"command":"ls"}}]}}',
-        '{"type":"tool_call","name":"Edit","input":{"path":"a.py"}}',
+        '{"type":"system","subtype":"init","apiKeySource":"env"}',
+        '{"type":"tool_call","subtype":"started","tool_call":{"shellToolCall":{"args":{"command":"cat fetch.py"}}}}',
+        '{"type":"tool_call","subtype":"completed","tool_call":{"shellToolCall":{"args":{"command":"cat fetch.py"}}}}',
+        '{"type":"tool_call","subtype":"started","tool_call":{"editToolCall":{"args":{"path":"fetch.py"}}}}',
     ])
-    assert CursorAgent().parse_reports(stream, "") == [
-        {"action": "tool_use", "tool": "Shell", "input": {"command": "ls"}},
-        {"action": "tool_use", "tool": "Edit", "input": {"path": "a.py"}},
+    reports = CursorAgent().parse_reports(stream, "")
+    assert reports == [
+        {"action": "tool_use", "tool": "shellToolCall", "input": {"command": "cat fetch.py"}},
+        {"action": "tool_use", "tool": "editToolCall", "input": {"path": "fetch.py"}},
     ]
 
 
