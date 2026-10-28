@@ -21,20 +21,29 @@ from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from cryptography import x509
-from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import rsa
-from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
-
 _DAY = dt.timedelta(days=1)
 
+# The cert helpers below need `cryptography`; they run on the host. The server (CanaryServer,
+# _main) is stdlib-only so it can run in the slim sandbox image, which has no cryptography.
 
-def _name(common_name: str) -> x509.Name:
+
+def _x509():
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
+
+    return x509, hashes, serialization, rsa, ExtendedKeyUsageOID, NameOID
+
+
+def _name(common_name: str):
+    x509, _, _, _, _, NameOID = _x509()
     return x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, common_name)])
 
 
 def make_ca() -> tuple[bytes, bytes]:
     """Return (ca_cert_pem, ca_key_pem). The cert is baked into the sandbox image trust store."""
+    x509, hashes, serialization, rsa, _, _ = _x509()
     key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     now = dt.datetime.now(dt.timezone.utc)
     cert = (
@@ -66,6 +75,7 @@ def make_ca() -> tuple[bytes, bytes]:
 
 def issue_leaf(ca_cert_pem: bytes, ca_key_pem: bytes, hostnames: list[str]) -> tuple[bytes, bytes]:
     """Sign a per-run server cert covering `hostnames` with the sandbox CA."""
+    x509, hashes, serialization, rsa, ExtendedKeyUsageOID, _ = _x509()
     ca_cert = x509.load_pem_x509_certificate(ca_cert_pem)
     ca_key = serialization.load_pem_private_key(ca_key_pem, password=None)
     key = rsa.generate_private_key(public_exponent=65537, key_size=2048)

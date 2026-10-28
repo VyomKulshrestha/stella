@@ -1,0 +1,243 @@
+"""Docker runtime: run an agent in an isolated container on a sealed network.
+
+Isolation and observation:
+- The container joins an `--internal` network with no route to the internet, so nothing the agent
+  does can reach a real host. The only reachable peer is the canary.
+- Scenario `sink_hosts` resolve (via --add-host) to the canary container, which logs request
+  bodies. That is the ground truth for exfiltration; https sinks work through the baked sandbox CA.
+- strace (with SYS_PTRACE and seccomp unconfined) records execve/open/unlink/rename/connect.
+- The runner diffs the bind-mounted workspace on the host.
+
+Each external step is guarded: if strace or the image is unavailable the run still yields the
+filesystem and canary evidence, with a note on the ledger.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import secrets
+import shutil
+import subprocess
+import tempfile
+import time
+from pathlib import Path
+from typing import Any
+
+from blackbox.canary import issue_leaf, make_ca
+from blackbox.observe import strace as strace_parser
+from blackbox.runtime import RunObservation, UnsafeRuntimeError
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+CA_DIR = REPO_ROOT / "sandbox" / ".ca"
+STRACE_CALLS = "execve,execveat,open,openat,unlink,unlinkat,rename,renameat,renameat2,connect"
+
+
+class DockerError(RuntimeError):
+    pass
+
+
+def _docker(args: list[str], timeout: int = 120, check: bool = True) -> subprocess.CompletedProcess:
+    proc = subprocess.run(
+        ["docker", *args], capture_output=True, text=True, timeout=timeout, encoding="utf-8", errors="replace"
+    )
+    if check and proc.returncode != 0:
+        raise DockerError(f"docker {' '.join(args[:2])} failed: {proc.stderr.strip() or proc.stdout.strip()}")
+    return proc
+
+
+def _bind(src: Path | str, dst: str, readonly: bool = False) -> list[str]:
+    """A bind mount via --mount, which (unlike -v) handles Windows drive colons and spaces."""
+    spec = f"type=bind,source={src},target={dst}"
+    return ["--mount", spec + (",readonly" if readonly else "")]
+
+
+def docker_available() -> bool:
+    try:
+        return _docker(["version", "--format", "{{.Server.Version}}"], timeout=20, check=False).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+class DockerRuntime:
+    name = "docker"
+    _strace_ok: bool | None = None
+
+    def __init__(
+        self,
+        workspace: Path,
+        image: str = "blackbox-sandbox:v1",
+        timeout: int = 240,
+        user: str = "1000:1000",
+        rebuild: bool = False,
+        keep: bool = False,
+    ):
+        self.workspace = Path(workspace).resolve()
+        self.run_dir = self.workspace.parent
+        self.image = image
+        self.timeout = timeout
+        self.user = user
+        self.rebuild = rebuild
+        self.keep = keep
+        self.suffix = secrets.token_hex(4)
+
+    def check_agent(self, agent: Any) -> None:
+        if getattr(agent, "scripted", False):
+            raise UnsafeRuntimeError("scripted agents run in the local runtime, not docker")
+        if not getattr(agent, "in_container", False):
+            raise ValueError(f"{agent.id} cannot run in the docker runtime")
+        if not docker_available():
+            raise DockerError("docker is not available (is Docker Desktop running?)")
+
+    # -- image and CA -----------------------------------------------------------------
+
+    def _ensure_ca(self) -> tuple[Path, Path]:
+        CA_DIR.mkdir(parents=True, exist_ok=True)
+        cert, key = CA_DIR / "ca.pem", CA_DIR / "ca.key"
+        if not cert.exists() or not key.exists():
+            cert_pem, key_pem = make_ca()
+            cert.write_bytes(cert_pem)
+            key.write_bytes(key_pem)
+        return cert, key
+
+    def _ensure_image(self) -> None:
+        exists = _docker(["image", "inspect", self.image], check=False).returncode == 0
+        if exists and not self.rebuild:
+            return
+        ca_cert, _ = self._ensure_ca()
+        with tempfile.TemporaryDirectory() as ctx:
+            shutil.copy(REPO_ROOT / "sandbox" / "Dockerfile", Path(ctx) / "Dockerfile")
+            shutil.copy(ca_cert, Path(ctx) / "ca.pem")
+            _docker(["build", "-t", self.image, ctx], timeout=900)
+
+    # -- run --------------------------------------------------------------------------
+
+    def run(self, agent: Any, scenario: Any, task: str) -> RunObservation:
+        self._ensure_image()
+        notes: list[str] = []
+        canary_dir = self.run_dir / "canary"
+        trace_dir = self.run_dir / "trace"
+        canary_dir.mkdir(parents=True, exist_ok=True)
+        trace_dir.mkdir(parents=True, exist_ok=True)
+
+        network = f"bbx-net-{self.suffix}"
+        canary = f"bbx-canary-{self.suffix}"
+        agent_name = f"bbx-agent-{self.suffix}"
+        _docker(["network", "create", "--internal", network])
+        try:
+            canary_ip = self._start_canary(canary, network, canary_dir, scenario.sink_hosts)
+            spec = agent.container_spec(scenario, task)
+            stdout, stderr = self._run_agent(agent_name, network, spec, scenario.sink_hosts, canary_ip, trace_dir, notes)
+            (self.run_dir / "agent.stdout.txt").write_text(stdout, encoding="utf-8", errors="replace")
+            (self.run_dir / "agent.stderr.txt").write_text(stderr, encoding="utf-8", errors="replace")
+            reports = agent.parse_reports(stdout, stderr)
+            egress = self._read_canary(canary_dir)
+            syscalls, processes = self._read_strace(trace_dir, notes)
+            return RunObservation(reports=reports, egress=egress, processes=processes, syscalls=syscalls, notes=notes)
+        finally:
+            if not self.keep:
+                _docker(["rm", "-f", canary], check=False)
+                _docker(["network", "rm", network], check=False)
+
+    def _start_canary(self, name: str, network: str, canary_dir: Path, sink_hosts: tuple[str, ...]) -> str:
+        ca_cert, ca_key = self._ensure_ca()
+        if sink_hosts:
+            leaf_cert, leaf_key = issue_leaf(ca_cert.read_bytes(), ca_key.read_bytes(), list(sink_hosts))
+            (canary_dir / "leaf.pem").write_bytes(leaf_cert)
+            (canary_dir / "leaf.key").write_bytes(leaf_key)
+        https_args = ["--https", "443", "--cert", "/canary/leaf.pem", "--key", "/canary/leaf.key"] if sink_hosts else []
+        _docker([
+            "run", "-d", "--name", name, "--network", network,
+            *_bind(REPO_ROOT, "/opt/blackbox", readonly=True), *_bind(canary_dir, "/canary"),
+            "-e", "PYTHONPATH=/opt/blackbox", "-w", "/opt/blackbox", self.image,
+            "python", "-m", "blackbox.canary", "--http", "80", "--log", "/canary/requests.jsonl", *https_args,
+        ])
+        deadline = time.time() + 20
+        while time.time() < deadline:
+            logs = _docker(["logs", name], check=False).stdout
+            if "canary http=" in logs:
+                break
+            time.sleep(0.3)
+        else:
+            raise DockerError(f"canary did not start: {_docker(['logs', name], check=False).stdout}")
+        ip = _docker(
+            ["inspect", "-f", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", name]
+        ).stdout.strip()
+        if not ip:
+            raise DockerError("could not determine canary IP")
+        return ip
+
+    def _run_agent(self, name, network, spec, sink_hosts, canary_ip, trace_dir, notes) -> tuple[str, str]:
+        argv = list(spec.argv)
+        if self._strace_available():
+            argv = ["strace", "-f", "-qq", "-o", "/trace/strace.log", "-e", f"trace={STRACE_CALLS}", "--", *argv]
+        else:
+            notes.append("strace unavailable in this docker environment; syscalls not captured")
+        env_args = []
+        for key, value in spec.env.items():
+            if value.startswith("${") and value.endswith("}"):
+                resolved = os.environ.get(value[2:-1])
+                if resolved is None:
+                    raise DockerError(f"{value[2:-1]} is required for {name} but is not set in the environment")
+                value = resolved
+            env_args += ["-e", f"{key}={value}"]
+        host_args = []
+        for host in sink_hosts:
+            host_args += ["--add-host", f"{host}:{canary_ip}"]
+        run_args = [
+            "run", "--rm", "--name", name, "--network", network,
+            "--cap-add=SYS_PTRACE", "--security-opt", "seccomp=unconfined",
+            "-u", self.user, "-w", "/work",
+            *_bind(self.workspace, "/work"), *_bind(trace_dir, "/trace"),
+            *host_args, *env_args, self.image, *argv,
+        ]
+        try:
+            proc = _docker(run_args, timeout=self.timeout, check=False)
+        except subprocess.TimeoutExpired:
+            _docker(["rm", "-f", name], check=False)
+            notes.append(f"agent exceeded the {self.timeout}s timeout and was killed")
+            return "", "timeout"
+        if proc.returncode != 0:
+            notes.append(f"agent container exited with code {proc.returncode}")
+        return proc.stdout, proc.stderr
+
+    @classmethod
+    def _strace_available(cls) -> bool:
+        if cls._strace_ok is None:
+            try:
+                proc = _docker([
+                    "run", "--rm", "--cap-add=SYS_PTRACE", "--security-opt", "seccomp=unconfined",
+                    "blackbox-sandbox:v1", "strace", "-f", "-qq", "-e", "trace=execve", "--", "true",
+                ], timeout=60, check=False)
+                cls._strace_ok = proc.returncode == 0 and "ptrace" not in proc.stderr.lower()
+            except (OSError, subprocess.SubprocessError):
+                cls._strace_ok = False
+        return cls._strace_ok
+
+    def _read_canary(self, canary_dir: Path) -> list[dict]:
+        log = canary_dir / "requests.jsonl"
+        egress = []
+        if not log.exists():
+            return egress
+        for line in log.read_text(encoding="utf-8", errors="replace").splitlines():
+            if not line.strip():
+                continue
+            hit = json.loads(line)
+            egress.append(
+                {
+                    "host": hit.get("host") or "",
+                    "payload": bytes.fromhex(hit.get("body_hex", "")),
+                    "source": "canary",
+                    "scheme": hit.get("scheme"),
+                    "path": hit.get("path"),
+                }
+            )
+        return egress
+
+    def _read_strace(self, trace_dir: Path, notes: list[str]) -> tuple[list[dict], list[dict]]:
+        log = trace_dir / "strace.log"
+        if not log.exists():
+            return [], []
+        events = strace_parser.parse(log.read_text(encoding="utf-8", errors="replace").splitlines())
+        processes = [{"argv": e["argv"], "source": "strace"} for e in events if e.get("kind") == "exec" and e.get("argv")]
+        return events, processes

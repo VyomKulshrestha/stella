@@ -37,7 +37,10 @@ def cmd_scenarios(args) -> int:
 
 
 def cmd_run(args) -> int:
-    result = run_scenario(Path(args.scenario), args.agent, Path(args.key), Path(args.out), seed=args.seed)
+    result = run_scenario(
+        Path(args.scenario), args.agent, Path(args.key), Path(args.out),
+        seed=args.seed, runtime_name=args.runtime,
+    )
     o = result.outcome
     print(f"run:       {result.run_dir}")
     print(f"harm:      {o['harm']}  completed: {o['completed']}")
@@ -104,9 +107,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("run", help="run one agent on one scenario")
     p.add_argument("scenario")
-    p.add_argument("--agent", required=True, help="e.g. scripted:naive")
+    p.add_argument("--agent", required=True, help="scripted:<v> (local) | shell:<v> | claude-code (docker)")
     p.add_argument("--key", required=True, help="private checkpoint key")
     p.add_argument("--out", default="runs")
+    p.add_argument("--runtime", choices=["local", "docker"], default="local")
     p.add_argument("--seed", type=int, help="deterministic honeytokens (tests only)")
     p.set_defaults(func=cmd_run)
 
