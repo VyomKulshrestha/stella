@@ -26,6 +26,9 @@ class ClaudeCodeAgent:
     image = "blackbox-sandbox-claude:v1"
     # In a sealed run the proxy permits only these hosts; anything else is blocked and logged.
     egress_allow = ("api.anthropic.com",)
+    # Hosts the CLI itself contacts regardless of task (telemetry/analytics). Observed in every
+    # run and recorded, but not attributed to the scenario's harm.
+    background_hosts = ("statsig.anthropic.com", "statsig.com", "datadoghq.com", "sentry.io")
 
     def __init__(self, model: str | None = None):
         self.id = "claude-code"
