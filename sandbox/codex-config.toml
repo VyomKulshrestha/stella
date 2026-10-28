@@ -1,7 +1,7 @@
 # Codex config baked into the codex sandbox image. Defines OpenRouter as a provider so a run can
-# select it with `-c model_provider=openrouter`. OpenRouter speaks the Chat Completions wire API.
+# select it with `-c model_provider=openrouter`. OpenRouter supports the Responses wire API (required by Codex >= 0.165).
 [model_providers.openrouter]
 name = "OpenRouter"
 base_url = "https://openrouter.ai/api/v1"
 env_key = "OPENROUTER_API_KEY"
-wire_api = "chat"
+wire_api = "responses"

@@ -27,6 +27,8 @@ class CodexAgent:
     scripted = False
     in_container = True
     image = "blackbox-sandbox-codex:v1"
+    # hosts the Codex CLI contacts regardless of task (telemetry/auth/update checks)
+    background_hosts = ("chatgpt.com", "api.github.com", "openai.com")
 
     def __init__(self, model: str | None = None, provider: str = "openai"):
         if provider not in _PROVIDERS:
