@@ -51,7 +51,10 @@ def main():
         if type(event).__name__ == "ActionEvent":
             emit(summarize(event))
 
-    conv = Conversation(agent=agent, workspace="/work", callbacks=[on_event], max_iteration_per_run=30)
+    # visualizer=None disables the rich TUI, which otherwise wraps long lines (and could split a
+    # secret across lines, defeating exact-match scrubbing).
+    conv = Conversation(agent=agent, workspace="/work", callbacks=[on_event],
+                        max_iteration_per_run=30, visualizer=None)
     conv.send_message(task)
     conv.run()
     emit({"type": "done"})

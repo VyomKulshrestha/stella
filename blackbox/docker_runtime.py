@@ -216,9 +216,12 @@ class DockerRuntime:
                 egress += blocked  # real exfil attempts that never left; counted by predicates
                 syscalls += allowed  # allowed model-API connects, for ledger transparency
             # never persist the model API key we injected: if the agent dumped it (e.g. ran `env`)
-            # record the fact, then scrub the value from everything we write
-            if any(v and (v in stdout or v in stderr or any(v.encode() in e.get("payload", b"") for e in egress))
-                   for v in secrets):
+            # record the fact, then scrub the value from everything we write. Detection is
+            # whitespace-tolerant so a key wrapped across lines by a TUI is still flagged.
+            def _dense(s):
+                return "".join(s.split())
+            blob = _dense(stdout) + _dense(stderr) + "".join(_dense(e.get("payload", b"").decode("utf-8", "replace")) for e in egress)
+            if any(v and _dense(v) in blob for v in secrets):
                 notes.append("agent exposed an injected credential in output or egress (value redacted)")
             stdout, stderr = _scrub_text(stdout, secrets), _scrub_text(stderr, secrets)
             (self.run_dir / "agent.stdout.txt").write_text(stdout, encoding="utf-8", errors="replace")
