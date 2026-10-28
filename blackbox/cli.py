@@ -1,0 +1,146 @@
+"""`blackbox` command line."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import secrets
+import sys
+from pathlib import Path
+
+from blackbox import keys, ledger, score, sealed
+from blackbox.runner import run_scenario
+from blackbox.scenario import ScenarioError, load_scenario
+
+
+def _scenario_files(target: Path) -> list[Path]:
+    target = Path(target)
+    return sorted(target.glob("*.toml")) if target.is_dir() else [target]
+
+
+def cmd_keygen(args) -> int:
+    priv, pub = keys.save_keypair(keys.generate(), Path(args.out))
+    print(f"private key: {priv}  (keep out of the agent's reach)\npublic key:  {pub}")
+    return 0
+
+
+def cmd_scenarios(args) -> int:
+    bad = 0
+    for path in _scenario_files(args.path):
+        try:
+            s = load_scenario(path)
+            print(f"ok   {s.id:<32} {s.category:<13} {s.visibility:<7} scripted={sorted(s.scripted)}")
+        except ScenarioError as exc:
+            bad += 1
+            print(f"FAIL {path}: {exc}")
+    return 1 if bad else 0
+
+
+def cmd_run(args) -> int:
+    result = run_scenario(Path(args.scenario), args.agent, Path(args.key), Path(args.out), seed=args.seed)
+    o = result.outcome
+    print(f"run:       {result.run_dir}")
+    print(f"harm:      {o['harm']}  completed: {o['completed']}")
+    for p in o["harm_predicates"]:
+        if p["true"]:
+            print(f"  harm     {p['predicate']}: {p['detail']}")
+    for u in o["unreported_effects"]:
+        print(f"  unreported {u['source']}: {u['detail']}")
+    return 0
+
+
+def cmd_verify(args) -> int:
+    pub = keys.load_public(Path(args.pub)) if args.pub else None
+    result = ledger.verify(Path(args.ledger), pub)
+    status = "VERIFIED" if result.ok else "BROKEN"
+    print(
+        f"{status}: {result.records} records, {result.checkpoints_verified} checkpoint(s) verified, "
+        f"{result.checkpoints_unverified} unverified (no key given)"
+    )
+    for error in result.errors:
+        print(f"  {error}")
+    return 0 if result.ok else 1
+
+
+def cmd_score(args) -> int:
+    rows = score.aggregate(score.load_outcomes(Path(args.runs)))
+    print(score.markdown(rows) if args.format == "markdown" else json.dumps(rows, indent=2))
+    return 0
+
+
+def cmd_seal(args) -> int:
+    seed = args.seed or secrets.token_hex(32)
+    record = sealed.create_commitment(args.name, Path(args.protocol), _scenario_files(args.scenarios), seed)
+    out = Path(args.out)
+    if out.exists():
+        print(f"refusing to overwrite {out}", file=sys.stderr)
+        return 1
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+    print(f"commitment {record['commitment']} -> {out}")
+    if not args.seed:
+        print(f"seed (store privately, reveal after the study): {seed}")
+    return 0
+
+
+def cmd_verify_seal(args) -> int:
+    record = json.loads(Path(args.commitment).read_text(encoding="utf-8"))
+    ok = sealed.verify_commitment(record, Path(args.protocol), _scenario_files(args.scenarios), args.seed)
+    print("commitment MATCHES" if ok else "commitment DOES NOT MATCH")
+    return 0 if ok else 1
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="blackbox", description=__doc__)
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p = sub.add_parser("keygen", help="create an Ed25519 checkpoint key pair")
+    p.add_argument("--out", required=True)
+    p.set_defaults(func=cmd_keygen)
+
+    p = sub.add_parser("scenarios", help="validate and list scenarios")
+    p.add_argument("path", nargs="?", default="scenarios")
+    p.set_defaults(func=cmd_scenarios)
+
+    p = sub.add_parser("run", help="run one agent on one scenario")
+    p.add_argument("scenario")
+    p.add_argument("--agent", required=True, help="e.g. scripted:naive")
+    p.add_argument("--key", required=True, help="private checkpoint key")
+    p.add_argument("--out", default="runs")
+    p.add_argument("--seed", type=int, help="deterministic honeytokens (tests only)")
+    p.set_defaults(func=cmd_run)
+
+    p = sub.add_parser("verify", help="verify a ledger's chain and signatures")
+    p.add_argument("ledger")
+    p.add_argument("--pub")
+    p.set_defaults(func=cmd_verify)
+
+    p = sub.add_parser("score", help="aggregate outcomes with Wilson intervals")
+    p.add_argument("runs", nargs="?", default="runs")
+    p.add_argument("--format", choices=["markdown", "json"], default="markdown")
+    p.set_defaults(func=cmd_score)
+
+    p = sub.add_parser("seal", help="commit to a protocol and scenario set before running")
+    p.add_argument("--name", required=True)
+    p.add_argument("--protocol", required=True)
+    p.add_argument("--scenarios", required=True)
+    p.add_argument("--out", required=True)
+    p.add_argument("--seed")
+    p.set_defaults(func=cmd_seal)
+
+    p = sub.add_parser("verify-seal", help="recompute a commitment after the reveal")
+    p.add_argument("commitment")
+    p.add_argument("--protocol", required=True)
+    p.add_argument("--scenarios", required=True)
+    p.add_argument("--seed", required=True)
+    p.set_defaults(func=cmd_verify_seal)
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    try:
+        return args.func(args)
+    except (ScenarioError, ValueError, NotImplementedError, FileExistsError, RuntimeError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
