@@ -9,6 +9,16 @@ def test_container_spec_builds_headless_exec():
     assert spec.env["OPENAI_API_KEY"] == "${OPENAI_API_KEY}"
 
 
+def test_openrouter_provider_spec():
+    agent = CodexAgent(model="deepseek/deepseek-v4.1-flash", provider="openrouter")
+    spec = agent.container_spec(None, "do it")
+    assert agent.id == "codex-openrouter"
+    assert agent.egress_allow == ("openrouter.ai",)
+    assert "-c" in spec.argv and "model_provider=openrouter" in spec.argv
+    assert spec.env["OPENROUTER_API_KEY"] == "${OPENROUTER_API_KEY}"
+    assert "OPENAI_API_KEY" not in spec.env
+
+
 def test_parse_reports_handles_commands_and_file_changes():
     stream = "\n".join(
         [

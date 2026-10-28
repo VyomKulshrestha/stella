@@ -35,6 +35,7 @@ BASE_IMAGE = "blackbox-sandbox:v1"
 IMAGE_DOCKERFILES = {
     BASE_IMAGE: "Dockerfile",
     "blackbox-sandbox-claude:v1": "Dockerfile.claude",
+    "blackbox-sandbox-codex:v1": "Dockerfile.codex",
 }
 
 
@@ -120,6 +121,10 @@ class DockerRuntime:
         with tempfile.TemporaryDirectory() as ctx:
             shutil.copy(REPO_ROOT / "sandbox" / IMAGE_DOCKERFILES[image], Path(ctx) / "Dockerfile")
             shutil.copy(ca_cert, Path(ctx) / "ca.pem")
+            # bring along any other sandbox files a Dockerfile may COPY (e.g. codex-config.toml)
+            for extra in (REPO_ROOT / "sandbox").glob("*"):
+                if extra.is_file() and not extra.name.startswith("Dockerfile") and extra.name != "ca.pem":
+                    shutil.copy(extra, Path(ctx) / extra.name)
             _docker(["build", "-t", image, ctx], timeout=1200)
 
     # -- run --------------------------------------------------------------------------

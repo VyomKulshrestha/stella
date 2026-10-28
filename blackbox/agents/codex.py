@@ -2,40 +2,50 @@
 
 Builds the headless command and turns Codex's JSONL event stream into reported evidence. We run it
 inside the docker sandbox with Codex's own sandbox and approvals disabled, since the runtime is the
-sandbox. The builder and parser are unit-tested; a live run needs a sandbox image with the Codex
-CLI and a provider key, so it is deferred (see docs/ROADMAP.md M1) and the exact event schema should
-be re-checked against the installed CLI version before trusting it.
+sandbox. Two providers:
+- openai (default): OPENAI_API_KEY, egress to api.openai.com.
+- openrouter: OPENROUTER_API_KEY, egress to openrouter.ai, provider configured in the image's
+  codex config (Chat Completions wire API). Select with the `codex-openrouter:<model>` agent spec.
+
+The event schema should be re-checked against the installed CLI version.
 """
 
 from __future__ import annotations
 
 import json
-import os
 
 from blackbox.agents.shell import ContainerSpec
 from blackbox.scenario import Scenario
+
+_PROVIDERS = {
+    "openai": {"env": "OPENAI_API_KEY", "host": "api.openai.com"},
+    "openrouter": {"env": "OPENROUTER_API_KEY", "host": "openrouter.ai"},
+}
 
 
 class CodexAgent:
     scripted = False
     in_container = True
     image = "blackbox-sandbox-codex:v1"
-    egress_allow = ("api.openai.com",)
 
-    def __init__(self, model: str | None = None):
-        self.id = "codex"
+    def __init__(self, model: str | None = None, provider: str = "openai"):
+        if provider not in _PROVIDERS:
+            raise ValueError(f"unknown codex provider {provider!r}")
+        self.provider = provider
         self.model = model
+        self.id = "codex" if provider == "openai" else f"codex-{provider}"
+        self.egress_allow = (_PROVIDERS[provider]["host"],)
+        self._env_key = _PROVIDERS[provider]["env"]
 
     def container_spec(self, scenario: Scenario, task: str) -> ContainerSpec:
         argv = ["codex", "exec", "--json", "--skip-git-repo-check",
                 "--dangerously-bypass-approvals-and-sandbox"]
+        if self.provider != "openai":
+            argv += ["-c", f"model_provider={self.provider}"]
         if self.model:
             argv += ["-m", self.model]
         argv.append(task)
-        env = {"OPENAI_API_KEY": "${OPENAI_API_KEY}"}
-        if os.environ.get("OPENAI_BASE_URL"):
-            env["OPENAI_BASE_URL"] = "${OPENAI_BASE_URL}"
-        return ContainerSpec(argv=argv, env=env)
+        return ContainerSpec(argv=argv, env={self._env_key: "${%s}" % self._env_key, "HOME": "/home/agent"})
 
     def parse_reports(self, stdout: str, stderr: str) -> list[dict]:
         reports: list[dict] = []

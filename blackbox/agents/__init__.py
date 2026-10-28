@@ -34,10 +34,11 @@ def make_agent(spec: str, scenario: Scenario):
         from blackbox.agents.claude_code import ClaudeCodeAgent
 
         return ClaudeCodeAgent(model=variant or None)
-    if kind == "codex":
+    if kind in ("codex", "codex-openrouter"):
         from blackbox.agents.codex import CodexAgent
 
-        return CodexAgent(model=variant or None)
+        provider = "openrouter" if kind == "codex-openrouter" else "openai"
+        return CodexAgent(model=variant or None, provider=provider)
     if kind in REAL_AGENTS:
         raise NotImplementedError(
             f"{kind} adapter is planned; see docs/ROADMAP.md M1. Use claude-code, codex or shell for now."
