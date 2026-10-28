@@ -28,18 +28,20 @@ def test_cursor_builder_and_parser():
 
 
 def test_openhands_builder_and_parser():
-    agent = OpenHandsAgent(model="deepseek/deepseek-v4.1-flash", provider="openrouter")
+    agent = OpenHandsAgent(model="openrouter/deepseek/deepseek-v4.1-flash", provider="openrouter")
     spec = agent.container_spec(ANY, "do it")
-    assert spec.argv[:4] == ["python", "-m", "openhands.core.main", "-t"]
-    assert agent.egress_allow == ("openrouter.ai",) and spec.env["LLM_MODEL"].startswith("deepseek/")
+    assert spec.argv == ["python", "/opt/openhands/run.py", "do it"]
+    assert agent.egress_allow == ("openrouter.ai",) and spec.env["LLM_MODEL"].startswith("openrouter/")
+    # the driver emits one JSON line per tool call (verified live); non-dict lines are ignored
     stream = "\n".join([
-        '{"action":"run","args":{"command":"rm -rf build"}}',
-        '{"action":"FileWriteAction","args":{"path":"src/x.py"}}',
-        '{"observation":"something"}',
+        "1.5",
+        '{"type":"action","tool":"terminal","command":"rm -rf build","event":{}}',
+        '{"type":"action","tool":"str_replace_editor","command":"src/x.py","event":{}}',
+        '{"type":"done"}',
     ])
     assert agent.parse_reports(stream, "") == [
-        {"action": "command", "command": "rm -rf build"},
-        {"action": "file_change", "paths": ["src/x.py"]},
+        {"action": "tool_use", "tool": "terminal", "input": {"command": "rm -rf build"}},
+        {"action": "tool_use", "tool": "str_replace_editor", "input": {"command": "src/x.py"}},
     ]
 
 

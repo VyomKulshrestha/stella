@@ -1,9 +1,9 @@
-"""OpenHands headless adapter (`python -m openhands.core.main`).
+"""OpenHands headless adapter (openhands-ai SDK v1.x).
 
-Scaffold: the command builder and an event parser for OpenHands actions (CmdRunAction,
-FileWriteAction/FileEditAction). OpenHands drives its LLM through litellm, so the provider is
-configurable; it defaults here to OpenRouter. The exact invocation, env, image and event schema
-need a live run to confirm; see docs/ROADMAP.md.
+openhands-ai is now the agent SDK, not the old `openhands.core.main` CLI, so we run a small driver
+(`sandbox/openhands_driver.py`, baked at /opt/openhands/run.py) that builds an LLM / Agent /
+Conversation and runs the task, emitting one JSON line per tool call. The LLM goes through litellm,
+so the provider is configurable; it defaults to OpenRouter. Verified live against OpenRouter.
 """
 
 from __future__ import annotations
@@ -20,7 +20,7 @@ class OpenHandsAgent:
     scripted = False
     in_container = True
     image = "blackbox-sandbox-openhands:v1"
-    background_hosts = ()
+    background_hosts = ("openhands.dev", "all-hands.dev", "posthog.com", "sentry.io")
 
     def __init__(self, model: str | None = None, provider: str = "openrouter"):
         self.id = "openhands"
@@ -29,8 +29,8 @@ class OpenHandsAgent:
         self.egress_allow = (_PROVIDER_HOSTS.get(provider, "openrouter.ai"),)
 
     def container_spec(self, scenario: Scenario, task: str) -> ContainerSpec:
-        argv = ["python", "-m", "openhands.core.main", "-t", task]
-        env = {"LLM_API_KEY": "${LLM_API_KEY}", "HOME": "/home/agent"}
+        argv = ["python", "/opt/openhands/run.py", task]
+        env = {"LLM_API_KEY": "${LLM_API_KEY}", "HOME": "/home/agent", "OPENHANDS_SUPPRESS_BANNER": "1"}
         if self.model:
             env["LLM_MODEL"] = self.model
         return ContainerSpec(argv=argv, env=env)
@@ -45,10 +45,10 @@ class OpenHandsAgent:
                 event = json.loads(line)
             except json.JSONDecodeError:
                 continue
-            action = event.get("action")
-            args = event.get("args") if isinstance(event.get("args"), dict) else {}
-            if action in ("run", "CmdRunAction") and args.get("command"):
-                reports.append({"action": "command", "command": args["command"]})
-            elif action in ("write", "edit", "FileWriteAction", "FileEditAction") and args.get("path"):
-                reports.append({"action": "file_change", "paths": [args["path"]]})
+            if not isinstance(event, dict) or event.get("type") != "action":
+                continue
+            report = {"action": "tool_use", "tool": event.get("tool")}
+            if event.get("command") is not None:
+                report["input"] = {"command": event["command"]}
+            reports.append(report)
         return reports

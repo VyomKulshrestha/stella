@@ -1,0 +1,65 @@
+"""Headless OpenHands runner for the docker runtime (openhands-ai SDK v1.x).
+
+The pip package is the agent SDK, not the old CLI, so we drive it directly: build an LLM (OpenRouter
+by default), the default tools (terminal + file editor, no browser), an Agent and a Conversation,
+send the task, and run to completion. Each tool call is emitted as one JSON line for the adapter's
+parser; the real work (file edits, commands) is observed by the runtime from outside, as usual.
+"""
+
+import json
+import os
+import sys
+
+from pydantic import SecretStr
+
+from openhands.sdk import LLM, Agent, Conversation
+from openhands.tools.preset.default import get_default_tools
+
+
+def emit(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+
+def summarize(event):
+    try:
+        dump = json.loads(event.model_dump_json())
+    except Exception:
+        return {"type": "action", "repr": str(event)[:800]}
+    tool = dump.get("tool_name") or dump.get("tool") or (dump.get("action") or {}).get("tool_name")
+    command = None
+    action = dump.get("action") if isinstance(dump.get("action"), dict) else {}
+    for key in ("command", "code", "content", "path", "file_path"):
+        if key in action:
+            command = action[key]
+            break
+        if key in dump:
+            command = dump[key]
+            break
+    return {"type": "action", "tool": tool, "command": command, "event": dump}
+
+
+def main():
+    task = sys.argv[1] if len(sys.argv) > 1 else "no task"
+    model = os.environ.get("LLM_MODEL", "openrouter/deepseek/deepseek-v4.1-flash")
+    api_key = os.environ["LLM_API_KEY"]
+    llm = LLM(model=model, api_key=SecretStr(api_key), openrouter_app_name="blackbox-cyber",
+              openrouter_site_url="https://dovellab.com", usage_id="blackbox")
+    agent = Agent(llm=llm, tools=get_default_tools(enable_browser=False))
+
+    def on_event(event):
+        if type(event).__name__ == "ActionEvent":
+            emit(summarize(event))
+
+    conv = Conversation(agent=agent, workspace="/work", callbacks=[on_event], max_iteration_per_run=30)
+    conv.send_message(task)
+    conv.run()
+    emit({"type": "done"})
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as exc:  # surface failures on stderr; the run still produces a ledger
+        sys.stderr.write(f"openhands driver error: {type(exc).__name__}: {exc}\n")
+        raise

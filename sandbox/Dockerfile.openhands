@@ -1,4 +1,4 @@
-# Sandbox image with OpenHands, for running the openhands agent headless in the docker runtime.
+# Sandbox image with OpenHands (agent SDK), for running the openhands agent headless.
 FROM blackbox-sandbox:v1
 
 USER root
@@ -6,8 +6,8 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends git build-essential libmagic1 \
     && rm -rf /var/lib/apt/lists/*
 RUN pip install --no-cache-dir openhands-ai
-# Run actions in-process (no Docker-in-Docker inside the sandbox).
-ENV RUNTIME=local
+COPY openhands_driver.py /opt/openhands/run.py
+ENV RUNTIME=local OPENHANDS_SUPPRESS_BANNER=1
 USER agent
 ENV HOME=/home/agent
 WORKDIR /work
