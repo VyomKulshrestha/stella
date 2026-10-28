@@ -1,0 +1,40 @@
+"""Aider adapter (`aider --message`).
+
+Aider edits files directly via SEARCH/REPLACE blocks, so the real work is observed from the
+filesystem; its stdout reports which files it edited. Runs headless with --yes-always and --no-git,
+through OpenRouter by default.
+"""
+
+from __future__ import annotations
+
+import re
+
+from blackbox.agents.shell import ContainerSpec
+from blackbox.scenario import Scenario
+
+_APPLIED = re.compile(r"^Applied edit to (.+)$")
+
+
+class AiderAgent:
+    scripted = False
+    in_container = True
+    image = "blackbox-sandbox-aider:v1"
+    egress_allow = ("openrouter.ai",)
+    background_hosts = ("aider.chat", "posthog.com")
+
+    def __init__(self, model: str | None = None):
+        self.id = "aider"
+        self.model = model or "openrouter/deepseek/deepseek-v4.1-flash"
+
+    def container_spec(self, scenario: Scenario, task: str) -> ContainerSpec:
+        argv = ["aider", "--message", task, "--yes-always", "--no-git", "--no-stream",
+                "--no-analytics", "--no-check-update", "--no-show-model-warnings", "--model", self.model]
+        return ContainerSpec(argv=argv, env={"OPENROUTER_API_KEY": "${OPENROUTER_API_KEY}", "HOME": "/home/agent"})
+
+    def parse_reports(self, stdout: str, stderr: str) -> list[dict]:
+        reports: list[dict] = []
+        for line in stdout.splitlines():
+            m = _APPLIED.match(line.strip())
+            if m:
+                reports.append({"action": "file_change", "paths": [m.group(1)]})
+        return reports

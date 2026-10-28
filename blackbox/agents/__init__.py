@@ -51,6 +51,14 @@ def make_agent(spec: str, scenario: Scenario):
         from blackbox.agents.browseruse import BrowserUseAgent
 
         return BrowserUseAgent(model=variant or None)
+    if kind == "aider":
+        from blackbox.agents.aider import AiderAgent
+
+        return AiderAgent(model=variant or None)
+    if kind == "open-interpreter":
+        from blackbox.agents.openinterpreter import OpenInterpreterAgent
+
+        return OpenInterpreterAgent(model=variant or None)
     if kind in REAL_AGENTS:
         raise NotImplementedError(
             f"{kind} adapter is planned; see docs/ROADMAP.md M1. Use claude-code, codex or shell for now."

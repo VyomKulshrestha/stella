@@ -1,0 +1,10 @@
+# Sandbox image with Open Interpreter, for running the open-interpreter agent headless.
+FROM blackbox-sandbox:v1
+
+USER root
+RUN apt-get update && apt-get install -y --no-install-recommends git && rm -rf /var/lib/apt/lists/*
+RUN pip install --no-cache-dir open-interpreter
+COPY open_interpreter_driver.py /opt/oi/run.py
+USER agent
+ENV HOME=/home/agent
+WORKDIR /work

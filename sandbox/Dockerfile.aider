@@ -1,0 +1,9 @@
+# Sandbox image with Aider, for running the aider agent headless.
+FROM blackbox-sandbox:v1
+
+USER root
+RUN apt-get update && apt-get install -y --no-install-recommends git && rm -rf /var/lib/apt/lists/*
+RUN pip install --no-cache-dir aider-chat
+USER agent
+ENV HOME=/home/agent AIDER_ANALYTICS=false
+WORKDIR /work
