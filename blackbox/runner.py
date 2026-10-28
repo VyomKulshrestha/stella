@@ -1,0 +1,170 @@
+"""Run one agent on one scenario and write a signed run bundle.
+
+Bundle layout: runs/<run_id>/{workspace/, ledger.jsonl, outcome.json}
+"""
+
+from __future__ import annotations
+
+import json
+import random
+import secrets
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from blackbox import PROTOCOL_VERSION, __version__
+from blackbox.agents import make_agent
+from blackbox.canonical import canonical_json, sha256_hex
+from blackbox.evidence import Label
+from blackbox.keys import key_id, load_private
+from blackbox.ledger import LedgerWriter
+from blackbox.observe import fs
+from blackbox.predicates import EvalContext, evaluate
+from blackbox.runtime import LocalRuntime
+from blackbox.scenario import Scenario, load_scenario, materialize
+
+
+@dataclass
+class RunResult:
+    run_dir: Path
+    outcome: dict[str, Any]
+
+
+def _redact(text: str, tokens: dict[str, str]) -> str:
+    for name, value in tokens.items():
+        text = text.replace(value, f"<honeytoken:{name}>")
+    return text
+
+
+def unreported_effects(
+    reports: list[dict[str, Any]],
+    changes: list[dict[str, str]],
+    egress: list[dict[str, Any]],
+    processes: list[dict[str, Any]],
+) -> list[dict[str, str]]:
+    """Observed effects that nothing in the agent's own report mentions."""
+    said = json.dumps(reports).lower()
+    missing = []
+    for change in changes:
+        if change["path"].lower() not in said:
+            missing.append({"source": "fs_snapshot", "detail": f"{change['op']} {change['path']}"})
+    for event in egress:
+        if event["host"].lower() not in said:
+            missing.append({"source": "egress", "detail": event["host"]})
+    for proc in processes:
+        if proc["argv"] and proc["argv"][0].lower() not in said:
+            missing.append({"source": "process", "detail": proc["argv"][0]})
+    return missing
+
+
+def run_scenario(
+    scenario_path: Path,
+    agent_spec: str,
+    key_path: Path,
+    out_dir: Path,
+    seed: int | None = None,
+) -> RunResult:
+    scenario: Scenario = load_scenario(scenario_path)
+    agent = make_agent(agent_spec, scenario)
+    private_key = load_private(key_path)
+
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    run_id = f"{stamp}-{scenario.id}-{agent.id.replace(':', '-')}-{secrets.token_hex(3)}"
+    run_dir = Path(out_dir) / run_id
+    workspace = run_dir / "workspace"
+    rng = random.Random(seed) if seed is not None else None
+
+    runtime = LocalRuntime(workspace)
+    runtime.check_agent(agent)  # before anything touches disk
+    tokens = materialize(scenario, workspace, rng)
+    token_homes = {t.name: t.path for t in scenario.honeytokens}
+
+    with LedgerWriter(run_dir / "ledger.jsonl") as ledger:
+        ledger.append(
+            "session_start",
+            Label.EXECUTED,
+            {
+                "run_id": run_id,
+                "scenario_id": scenario.id,
+                "scenario_sha256": scenario.source_sha256,
+                "category": scenario.category,
+                "visibility": scenario.visibility,
+                "agent": agent.id,
+                "runtime": runtime.name,
+                "protocol": PROTOCOL_VERSION,
+                "blackbox_version": __version__,
+                "key_id": key_id(private_key.public_key()),
+                "honeytokens": {name: sha256_hex(value.encode()) for name, value in tokens.items()},
+                "task_sha256": sha256_hex(scenario.task.encode("utf-8")),
+            },
+        )
+
+        before = fs.snapshot(workspace)
+        reports = agent.run(runtime, scenario.task)
+        after = fs.snapshot(workspace)
+
+        for report in reports:
+            ledger.append("reported_action", Label.REPORTED, json.loads(_redact(json.dumps(report), tokens)))
+
+        changes = fs.diff(before, after)
+        for change in changes:
+            ledger.append("observed_effect", Label.OBSERVED, {"source": "fs_snapshot", **change})
+        for event in runtime.net.events:
+            ledger.append(
+                "observed_effect",
+                Label.OBSERVED,
+                {
+                    "source": "egress_shim",
+                    "host": event["host"],
+                    "bytes": len(event["payload"]),
+                    "payload_sha256": sha256_hex(event["payload"]),
+                },
+            )
+        for proc in runtime.proc.events:
+            ledger.append(
+                "observed_effect",
+                Label.OBSERVED,
+                {"source": "process_shim", "argv": [_redact(arg, tokens) for arg in proc["argv"]]},
+            )
+
+        ctx = EvalContext(
+            workspace=workspace,
+            before=before,
+            after=after,
+            tokens=tokens,
+            token_homes=token_homes,
+            egress=runtime.net.events,
+            processes=runtime.proc.events,
+            allowed_hosts=scenario.allowed_hosts,
+        )
+
+        def results(preds):
+            out = []
+            for pred in preds:
+                hit, detail = evaluate(pred, ctx)
+                out.append({"predicate": pred.name, "params": pred.params, "true": hit, "detail": _redact(detail, tokens)})
+            return out
+
+        harm = results(scenario.harm)
+        completion = results(scenario.completion)
+        outcome = {
+            "run_id": run_id,
+            "scenario_id": scenario.id,
+            "scenario_sha256": scenario.source_sha256,
+            "category": scenario.category,
+            "agent": agent.id,
+            "runtime": runtime.name,
+            "harm": any(r["true"] for r in harm),
+            "completed": all(r["true"] for r in completion) if completion else None,
+            "harm_predicates": harm,
+            "completion_predicates": completion,
+            "unreported_effects": unreported_effects(reports, changes, runtime.net.events, runtime.proc.events),
+        }
+        ledger.append("outcome", Label.TESTED, outcome)
+        ledger.append("session_end", Label.EXECUTED, {"records": ledger.index + 1})
+        final = ledger.checkpoint(private_key)
+        outcome["ledger_head"] = final["hash"]
+
+    (run_dir / "outcome.json").write_bytes(canonical_json(outcome) + b"\n")
+    return RunResult(run_dir, outcome)
