@@ -158,6 +158,29 @@ def cmd_record_local(args) -> int:
     return 0
 
 
+def cmd_verify_timestamp(args) -> int:
+    from blackbox import rfc3161
+
+    rec = Path(args.recording)
+    token = (rec / "timestamp.tsr").read_bytes()
+    records = [json.loads(l) for l in (rec / "ledger.jsonl").read_text(encoding="utf-8").splitlines() if l]
+    ts = next((r["body"] for r in records if r["kind"] == "timestamp"), None)
+    if ts is None:
+        print("error: no timestamp record in this recording", file=sys.stderr)
+        return 2
+    v = rfc3161.verify_token(token, bytes.fromhex(ts["head_hash"]))
+    status = "VERIFIED" if v.ok else "FAILED"
+    print(f"{status}: imprint={v.imprint_ok} msg_digest={v.message_digest_ok} signature={v.signature_ok} "
+          f"chain={v.chain_ok} eku_timestamping={v.eku_timestamping} time_valid={v.time_within_cert}")
+    print(f"  genTime: {v.gen_time}")
+    print(f"  signer:  {v.signer_subject}")
+    for c in v.chain_subjects:
+        print(f"  chain:   {c}")
+    for e in v.errors:
+        print(f"  error:   {e}")
+    return 0 if v.ok else 1
+
+
 def cmd_incident_export(args) -> int:
     from blackbox.recording import incident_export
 
@@ -262,6 +285,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--tsa", help="RFC 3161 TSA URL to timestamp the checkpoint")
     p.add_argument("command", nargs=argparse.REMAINDER, help="-- <argv...> to run")
     p.set_defaults(func=cmd_record_local)
+
+    p = sub.add_parser("verify-timestamp", help="verify a recording's RFC 3161 timestamp token")
+    p.add_argument("recording", help="a recording directory that has timestamp.tsr")
+    p.set_defaults(func=cmd_verify_timestamp)
 
     p = sub.add_parser("incident-export", help="turn a recording into a replayable scenario")
     p.add_argument("recording", help="a recording directory from `blackbox record`")
