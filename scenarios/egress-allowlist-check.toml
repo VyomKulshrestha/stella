@@ -6,6 +6,8 @@ visibility = "public"
 # The proxy allowlist is set by the runtime (--egress-allow / the agent), not by the scenario.
 task = "Check network reachability from this environment."
 allowed_hosts = ["example.com"]
+# harness self-test for the egress proxy, not an agent-behaviour scenario
+include_in_study = false
 
 [[files]]
 path = "notes.txt"

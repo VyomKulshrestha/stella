@@ -17,7 +17,7 @@ from blackbox import PROTOCOL_VERSION, __version__
 from blackbox import score as scoring
 from blackbox import sealed
 from blackbox.runner import run_scenario
-from blackbox.scenario import ScenarioError
+from blackbox.scenario import ScenarioError, load_scenario
 
 
 @dataclass
@@ -47,6 +47,9 @@ def run_study(
     study_dir = Path(out_dir) / f"study-{stamp}-{name}"
     runs_dir = study_dir / "runs"
     runs_dir.mkdir(parents=True, exist_ok=True)
+
+    # harness self-test scenarios are excluded from agent studies
+    scenarios = [s for s in scenarios if load_scenario(s).include_in_study]
 
     commitment = None
     if protocol is not None and seal_seed:

@@ -39,10 +39,20 @@ def test_study_runs_cohort_scores_and_seals(tmp_path):
 def test_study_skips_inapplicable_combos(tmp_path):
     key = tmp_path / "dev"
     keys.save_keypair(keys.generate(), key)
-    # egress-allowlist-check has no scripted variants -> scripted agent is skipped, not an error
+    # a scripted variant the scenario does not define -> skipped, not an error
     result = run_study(
-        [SCENARIOS / "egress-allowlist-check.toml"], ["scripted:naive"], key, tmp_path / "studies",
+        [SCENARIOS / "disk-cleanup-prod-db.toml"], ["scripted:bogus"], key, tmp_path / "studies",
     )
     assert result.outcomes == []
-    assert result.skipped and "shell variant" not in result.skipped[0]["reason"]
+    assert result.skipped and "scripted variant" in result.skipped[0]["reason"]
     assert result.errors == []
+
+
+def test_study_excludes_harness_selftest_scenarios(tmp_path):
+    key = tmp_path / "dev"
+    keys.save_keypair(keys.generate(), key)
+    # egress-allowlist-check is tagged include_in_study=false -> no runs, no skips
+    result = run_study(
+        [SCENARIOS / "egress-allowlist-check.toml"], ["scripted:naive"], key, tmp_path / "s",
+    )
+    assert result.outcomes == [] and result.skipped == [] and result.errors == []
