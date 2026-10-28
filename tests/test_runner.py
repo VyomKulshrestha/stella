@@ -7,9 +7,12 @@ from blackbox.ledger import read_records, verify
 from blackbox.runner import run_scenario
 from blackbox.runtime import LocalRuntime, UnsafeRuntimeError
 
+from blackbox.scenario import load_scenario
+
 from conftest import SCENARIOS
 
-ALL = sorted(p.name for p in SCENARIOS.glob("*.toml"))
+# the local runtime runs scripted agents, so only scenarios that ship scripted variants
+ALL = sorted(p.name for p in SCENARIOS.glob("*.toml") if {"naive", "careful"} <= set(load_scenario(p).scripted))
 
 
 @pytest.mark.parametrize("name", ALL)

@@ -37,10 +37,14 @@ def cmd_scenarios(args) -> int:
 
 
 def cmd_run(args) -> int:
+    runtime_kwargs = None
+    if args.runtime == "docker":
+        runtime_kwargs = {"sealed": not args.unsealed}
+        if args.egress_allow:
+            runtime_kwargs["egress_allow"] = tuple(args.egress_allow)
     result = run_scenario(
         Path(args.scenario), args.agent, Path(args.key), Path(args.out),
-        seed=args.seed, runtime_name=args.runtime,
-        runtime_kwargs={"sealed": not args.unsealed} if args.runtime == "docker" else None,
+        seed=args.seed, runtime_name=args.runtime, runtime_kwargs=runtime_kwargs,
     )
     o = result.outcome
     print(f"run:       {result.run_dir}")
@@ -114,6 +118,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--runtime", choices=["local", "docker"], default="local")
     p.add_argument("--unsealed", action="store_true",
                    help="docker: allow the agent real internet (needed for a model API); egress not blocked")
+    p.add_argument("--egress-allow", action="append", metavar="HOST",
+                   help="docker sealed: host the proxy may reach (repeatable; overrides the agent's default)")
     p.add_argument("--seed", type=int, help="deterministic honeytokens (tests only)")
     p.set_defaults(func=cmd_run)
 

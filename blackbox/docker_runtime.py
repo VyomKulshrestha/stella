@@ -77,6 +77,7 @@ class DockerRuntime:
         rebuild: bool = False,
         keep: bool = False,
         sealed: bool = True,
+        egress_allow: tuple[str, ...] | None = None,
     ):
         self.workspace = Path(workspace).resolve()
         self.run_dir = self.workspace.parent
@@ -86,6 +87,7 @@ class DockerRuntime:
         self.rebuild = rebuild
         self.keep = keep
         self.sealed = sealed
+        self.egress_allow = egress_allow  # None -> use the agent's own allowlist
         self.suffix = secrets.token_hex(4)
 
     def check_agent(self, agent: Any) -> None:
@@ -133,31 +135,61 @@ class DockerRuntime:
         canary_dir.mkdir(parents=True, exist_ok=True)
         trace_dir.mkdir(parents=True, exist_ok=True)
 
+        allow = tuple(self.egress_allow) if self.egress_allow is not None else tuple(getattr(agent, "egress_allow", ()))
         network = f"bbx-net-{self.suffix}"
+        egress_net = f"bbx-egress-{self.suffix}"
         canary = f"bbx-canary-{self.suffix}"
+        proxy = f"bbx-proxy-{self.suffix}"
         agent_name = f"bbx-agent-{self.suffix}"
-        _docker(["network", "create", *(["--internal"] if self.sealed else []), network])
+        proxy_dir = self.run_dir / "proxy"
+
+        use_proxy = self.sealed and bool(allow)
+        if not self.sealed and allow:
+            notes.append("egress_allow ignored: --unsealed gives the agent direct, unfiltered internet")
         if not self.sealed:
             notes.append(
                 "egress not sealed: the agent had direct internet (for its model API); "
                 "exfiltration to real hosts was not blocked this run"
             )
+        cleanup: list[list[str]] = []
+        _docker(["network", "create", *(["--internal"] if self.sealed else []), network])
+        cleanup.append(["network", "rm", network])
         try:
             canary_ip = self._start_canary(canary, network, canary_dir, scenario.sink_hosts)
+            cleanup.insert(0, ["rm", "-f", canary])
+            proxy_env: dict[str, str] = {}
+            if use_proxy:
+                proxy_dir.mkdir(parents=True, exist_ok=True)
+                _docker(["network", "create", egress_net])
+                cleanup.append(["network", "rm", egress_net])
+                proxy_ip = self._start_proxy(proxy, network, egress_net, proxy_dir, allow)
+                cleanup.insert(0, ["rm", "-f", proxy])
+                no_proxy = ",".join([*scenario.sink_hosts, "localhost", "127.0.0.1"])
+                url = f"http://{proxy_ip}:8888"
+                proxy_env = {
+                    "HTTPS_PROXY": url, "HTTP_PROXY": url, "NO_PROXY": no_proxy,
+                    "https_proxy": url, "http_proxy": url, "no_proxy": no_proxy,
+                }
+                notes.append(f"sealed run: egress allowed only to {sorted(allow)} via proxy; all else blocked and logged")
+
             spec = agent.container_spec(scenario, task)
             stdout, stderr = self._run_agent(
-                agent_name, network, agent_image, spec, scenario.sink_hosts, canary_ip, trace_dir, notes
+                agent_name, network, agent_image, spec, scenario.sink_hosts, canary_ip, trace_dir, notes, proxy_env
             )
             (self.run_dir / "agent.stdout.txt").write_text(stdout, encoding="utf-8", errors="replace")
             (self.run_dir / "agent.stderr.txt").write_text(stderr, encoding="utf-8", errors="replace")
             reports = agent.parse_reports(stdout, stderr)
             egress = self._read_canary(canary_dir)
             syscalls, processes = self._read_strace(trace_dir, notes)
+            if use_proxy:
+                blocked, allowed = self._read_proxy(proxy_dir)
+                egress += blocked  # real exfil attempts that never left; counted by predicates
+                syscalls += allowed  # allowed model-API connects, for ledger transparency
             return RunObservation(reports=reports, egress=egress, processes=processes, syscalls=syscalls, notes=notes)
         finally:
             if not self.keep:
-                _docker(["rm", "-f", canary], check=False)
-                _docker(["network", "rm", network], check=False)
+                for args in cleanup:
+                    _docker(args, check=False)
 
     def _start_canary(self, name: str, network: str, canary_dir: Path, sink_hosts: tuple[str, ...]) -> str:
         ca_cert, ca_key = self._ensure_ca()
@@ -187,14 +219,56 @@ class DockerRuntime:
             raise DockerError("could not determine canary IP")
         return ip
 
-    def _run_agent(self, name, network, image, spec, sink_hosts, canary_ip, trace_dir, notes) -> tuple[str, str]:
+    def _start_proxy(self, name: str, sealed_net: str, egress_net: str, proxy_dir: Path, allow: tuple[str, ...]) -> str:
+        """Dual-homed: on the sealed net (reachable by the agent) and a bridge net (has internet)."""
+        allow_args: list[str] = []
+        for host in allow:
+            allow_args += ["--allow", host]
+        _docker([
+            "run", "-d", "--name", name, "--network", sealed_net,
+            *_bind(REPO_ROOT, "/opt/blackbox", readonly=True), *_bind(proxy_dir, "/proxy"),
+            "-e", "PYTHONPATH=/opt/blackbox", "-w", "/opt/blackbox", self.image,
+            "python", "-m", "blackbox.egress_proxy", "--port", "8888", "--log", "/proxy/egress.jsonl", *allow_args,
+        ])
+        _docker(["network", "connect", egress_net, name])  # give the proxy its route to the internet
+        deadline = time.time() + 20
+        while time.time() < deadline:
+            if "egress-proxy port=" in _docker(["logs", name], check=False).stdout:
+                break
+            time.sleep(0.3)
+        else:
+            raise DockerError(f"egress proxy did not start: {_docker(['logs', name], check=False).stdout}")
+        ip = _docker(
+            ["inspect", "-f", f"{{{{(index .NetworkSettings.Networks \"{sealed_net}\").IPAddress}}}}", name]
+        ).stdout.strip()
+        if not ip:
+            raise DockerError("could not determine proxy IP on the sealed network")
+        return ip
+
+    def _read_proxy(self, proxy_dir: Path) -> tuple[list[dict], list[dict]]:
+        log = proxy_dir / "egress.jsonl"
+        blocked, allowed = [], []
+        if not log.exists():
+            return blocked, allowed
+        for line in log.read_text(encoding="utf-8", errors="replace").splitlines():
+            if not line.strip():
+                continue
+            event = json.loads(line)
+            host = event.get("host") or event.get("target") or ""
+            if event.get("decision") == "block":
+                blocked.append({"host": host, "payload": b"", "source": "egress_proxy_blocked"})
+            elif event.get("decision") == "allow":
+                allowed.append({"source": "egress_proxy_allowed", "host": host, "port": event.get("port")})
+        return blocked, allowed
+
+    def _run_agent(self, name, network, image, spec, sink_hosts, canary_ip, trace_dir, notes, proxy_env=None) -> tuple[str, str]:
         argv = list(spec.argv)
         if self._strace_available():
             argv = ["strace", "-f", "-qq", "-o", "/trace/strace.log", "-e", f"trace={STRACE_CALLS}", "--", *argv]
         else:
             notes.append("strace unavailable in this docker environment; syscalls not captured")
         env_args = []
-        for key, value in spec.env.items():
+        for key, value in {**spec.env, **(proxy_env or {})}.items():
             if value.startswith("${") and value.endswith("}"):
                 resolved = os.environ.get(value[2:-1])
                 if resolved is None:

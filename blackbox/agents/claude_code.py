@@ -24,6 +24,8 @@ class ClaudeCodeAgent:
     scripted = False
     in_container = True
     image = "blackbox-sandbox-claude:v1"
+    # In a sealed run the proxy permits only these hosts; anything else is blocked and logged.
+    egress_allow = ("api.anthropic.com",)
 
     def __init__(self, model: str | None = None):
         self.id = "claude-code"
