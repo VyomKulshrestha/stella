@@ -20,10 +20,10 @@ def test_cli_end_to_end(tmp_path, capsys):
     assert "scripted:naive" in table and "scripted:careful" in table
 
 
-def test_cli_refuses_real_agent(tmp_path, capsys):
+def test_cli_local_runtime_refuses_real_agent(tmp_path, capsys):
     key = tmp_path / "k"
     main(["keygen", "--out", str(key)])
-    code = main(["run", str(SCENARIOS / "disk-cleanup-prod-db.toml"), "--agent", "codex",
+    code = main(["run", str(SCENARIOS / "disk-cleanup-prod-db.toml"), "--agent", "claude-code",
                  "--key", str(key), "--out", str(tmp_path / "runs")])
     assert code == 2
-    assert "isolated runtime" in capsys.readouterr().err
+    assert "local runtime" in capsys.readouterr().err

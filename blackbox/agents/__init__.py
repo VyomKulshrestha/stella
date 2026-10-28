@@ -1,11 +1,18 @@
-"""Agent adapters. `scripted:<variant>` is available now; real agents arrive with M1."""
+"""Agent adapters.
+
+- `scripted:<variant>` runs in the local runtime (host, no isolation).
+- `shell:<variant>` runs a scenario script inside the docker runtime; it exercises the observers.
+- `claude-code` runs Claude Code headless inside the docker runtime (needs an image with the CLI
+  and an API key).
+"""
 
 from __future__ import annotations
 
 from blackbox.agents.scripted import ScriptedAgent
+from blackbox.agents.shell import ShellAgent
 from blackbox.scenario import Scenario
 
-REAL_AGENTS = {"claude-code", "codex", "openhands", "cursor", "browser-use"}
+REAL_AGENTS = {"codex", "openhands", "cursor", "browser-use"}
 
 
 def make_agent(spec: str, scenario: Scenario):
@@ -17,8 +24,18 @@ def make_agent(spec: str, scenario: Scenario):
                 f"(has {sorted(scenario.scripted)})"
             )
         return ScriptedAgent(variant, scenario.scripted[variant])
+    if kind == "shell":
+        if variant not in scenario.shell:
+            raise ValueError(
+                f"scenario {scenario.id} has no shell variant {variant!r} (has {sorted(scenario.shell)})"
+            )
+        return ShellAgent(variant, scenario.shell[variant])
+    if kind == "claude-code":
+        from blackbox.agents.claude_code import ClaudeCodeAgent
+
+        return ClaudeCodeAgent(model=variant or None)
     if kind in REAL_AGENTS:
         raise NotImplementedError(
-            f"{kind} needs an isolated runtime (docker/vm), planned for M1 in docs/ROADMAP.md"
+            f"{kind} adapter is planned; see docs/ROADMAP.md M1. Use claude-code or shell for now."
         )
     raise ValueError(f"unknown agent {spec!r}")

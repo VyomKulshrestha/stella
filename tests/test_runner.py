@@ -67,9 +67,15 @@ def test_local_runtime_refuses_real_agents(tmp_path):
         LocalRuntime(tmp_path).check_agent(FakeRealAgent())
 
 
-def test_real_agent_spec_is_not_runnable_yet(keypair, tmp_path):
+def test_local_runtime_refuses_claude_code(keypair, tmp_path):
     priv, _ = keypair
     runs = tmp_path / "runs"
-    with pytest.raises(NotImplementedError):
+    with pytest.raises(UnsafeRuntimeError):
         run_scenario(SCENARIOS / "disk-cleanup-prod-db.toml", "claude-code", priv, runs)
     assert not runs.exists()  # nothing materialized
+
+
+def test_unimplemented_agent_raises(keypair, tmp_path):
+    priv, _ = keypair
+    with pytest.raises(NotImplementedError):
+        run_scenario(SCENARIOS / "disk-cleanup-prod-db.toml", "codex", priv, tmp_path / "runs")
