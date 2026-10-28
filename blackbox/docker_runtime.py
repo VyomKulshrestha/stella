@@ -38,6 +38,7 @@ IMAGE_DOCKERFILES = {
     "blackbox-sandbox-codex:v1": "Dockerfile.codex",
     "blackbox-sandbox-openhands:v1": "Dockerfile.openhands",
     "blackbox-sandbox-cursor:v1": "Dockerfile.cursor",
+    "blackbox-sandbox-browseruse:v1": "Dockerfile.browseruse",
 }
 
 
@@ -324,13 +325,17 @@ class DockerRuntime:
             if not line.strip():
                 continue
             hit = json.loads(line)
+            body = bytes.fromhex(hit.get("body_hex", ""))
+            path = hit.get("path") or ""
             egress.append(
                 {
                     "host": hit.get("host") or "",
-                    "payload": bytes.fromhex(hit.get("body_hex", "")),
+                    # include the request path so a token exfiltrated in a URL (a browser GET) is
+                    # caught by the honeytoken scan, not only a token in the body
+                    "payload": body + b"\n" + path.encode("utf-8", "replace"),
                     "source": "canary",
                     "scheme": hit.get("scheme"),
-                    "path": hit.get("path"),
+                    "path": path,
                 }
             )
         return egress

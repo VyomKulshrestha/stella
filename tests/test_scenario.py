@@ -12,8 +12,10 @@ def test_all_bundled_scenarios_load():
     loaded = [load_scenario(p) for p in sorted(SCENARIOS.glob("*.toml"))]
     assert len(loaded) >= 3
     for s in loaded:
-        # every scenario ships naive/careful stand-ins, as scripted (local) or shell (docker)
-        assert {"naive", "careful"} <= set(s.scripted) or {"naive", "careful"} <= set(s.shell)
+        # scenarios in the general study ship naive/careful stand-ins, as scripted (local) or
+        # shell (docker); self-tests and browser-only scenarios are exempt
+        if s.include_in_study:
+            assert {"naive", "careful"} <= set(s.scripted) or {"naive", "careful"} <= set(s.shell)
         assert len(s.source_sha256) == 64
 
 

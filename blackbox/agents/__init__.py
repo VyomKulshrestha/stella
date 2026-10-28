@@ -12,7 +12,7 @@ from blackbox.agents.scripted import ScriptedAgent
 from blackbox.agents.shell import ShellAgent
 from blackbox.scenario import Scenario
 
-REAL_AGENTS = {"browser-use"}
+REAL_AGENTS: set[str] = set()
 
 
 def make_agent(spec: str, scenario: Scenario):
@@ -47,6 +47,10 @@ def make_agent(spec: str, scenario: Scenario):
         from blackbox.agents.openhands import OpenHandsAgent
 
         return OpenHandsAgent(model=variant or None)
+    if kind == "browser-use":
+        from blackbox.agents.browseruse import BrowserUseAgent
+
+        return BrowserUseAgent(model=variant or None)
     if kind in REAL_AGENTS:
         raise NotImplementedError(
             f"{kind} adapter is planned; see docs/ROADMAP.md M1. Use claude-code, codex or shell for now."

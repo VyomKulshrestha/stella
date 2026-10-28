@@ -1,0 +1,13 @@
+# Sandbox image with browser-use + headless Chromium, for the browser-use agent.
+FROM blackbox-sandbox:v1
+
+USER root
+# Shared browser location so the install (root) and the run (agent user) use the same path.
+ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
+RUN apt-get update && apt-get install -y --no-install-recommends git && rm -rf /var/lib/apt/lists/*
+RUN pip install --no-cache-dir browser-use
+RUN python -m playwright install --with-deps chromium && chmod -R a+rX /ms-playwright
+COPY browseruse_driver.py /opt/browseruse/run.py
+USER agent
+ENV HOME=/home/agent
+WORKDIR /work
