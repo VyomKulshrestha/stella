@@ -125,6 +125,22 @@ def cmd_record(args) -> int:
     return 0
 
 
+def cmd_signer_serve(args) -> int:
+    from blackbox import keys
+    from blackbox.signer import serve_signer, unix_sockets_supported
+
+    if not unix_sockets_supported():
+        print("error: AF_UNIX sockets are unavailable here; run the signer on Linux/macOS", file=sys.stderr)
+        return 2
+    key = keys.load_private(Path(args.key))
+    print(f"signer listening on {args.socket} (key {keys.key_id(key.public_key())}); Ctrl-C to stop", flush=True)
+    try:
+        serve_signer(args.socket, key)
+    except KeyboardInterrupt:
+        pass
+    return 0
+
+
 def cmd_record_local(args) -> int:
     from blackbox import keys
     from blackbox.local_recorder import record_local
@@ -274,6 +290,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--unsealed", action="store_true")
     p.add_argument("command", nargs=argparse.REMAINDER, help="-- <argv...> to run")
     p.set_defaults(func=cmd_record)
+
+    p = sub.add_parser("signer-serve", help="run the signing service (holds the key; Linux/macOS)")
+    p.add_argument("--socket", required=True, help="AF_UNIX socket path to listen on")
+    p.add_argument("--key", required=True, help="Ed25519 private key file")
+    p.set_defaults(func=cmd_signer_serve)
 
     p = sub.add_parser("record-local", help="record a command on this machine (below-the-agent, no docker)")
     p.add_argument("--workspace", required=True)

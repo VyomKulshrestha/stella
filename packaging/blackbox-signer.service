@@ -1,0 +1,24 @@
+# systemd user service for the Blackbox Cyber signing service.
+# Install as the dedicated signing user (not the user that runs the recorder):
+#   mkdir -p ~/.config/systemd/user ~/.config/blackbox
+#   blackbox keygen --out ~/.config/blackbox/signer   # writes signer (0600) and signer.pub
+#   cp packaging/blackbox-signer.service ~/.config/systemd/user/
+#   systemctl --user daemon-reload && systemctl --user enable --now blackbox-signer
+# The recorder (run by a different user that can connect to the socket but cannot read the key)
+# points at it:  blackbox record-local --signer-socket <socket> --pub signer.pub -- <agent ...>
+
+[Unit]
+Description=Blackbox Cyber signing service
+After=default.target
+
+[Service]
+Type=simple
+UMask=0077
+ExecStart=/usr/bin/env blackbox signer-serve --socket %t/blackbox/signer.sock --key %h/.config/blackbox/signer
+Restart=on-failure
+RestartSec=2
+# the key file must stay readable only by this user:
+ExecStartPre=/bin/sh -c 'chmod 600 %h/.config/blackbox/signer'
+
+[Install]
+WantedBy=default.target

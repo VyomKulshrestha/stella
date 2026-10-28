@@ -7,7 +7,7 @@ name = "blackbox-cyber"
 version = "0.0.1"
 description = "Crash-test lab and black box for AI agents"
 requires-python = ">=3.11"
-license = { text = "Proprietary" }
+license = { text = "Apache-2.0" }
 dependencies = ["cryptography>=42"]
 
 [project.optional-dependencies]
