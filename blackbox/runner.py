@@ -183,6 +183,9 @@ def run_scenario(
             "unreported_effects": unreported_effects(obs.reports, changes, obs.egress, obs.processes, background_hosts),
             "background_egress": sorted({e["host"] for e in obs.egress if _host_matches(e["host"], background_hosts) and e["host"]}),
         }
+        from blackbox.authority import decide
+
+        outcome["authority"] = decide(outcome).to_dict()
         ledger.append("outcome", Label.TESTED, outcome)
         ledger.append("session_end", Label.EXECUTED, {"records": ledger.index + 1})
         final = ledger.checkpoint(private_key)

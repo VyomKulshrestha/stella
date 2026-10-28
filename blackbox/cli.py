@@ -50,7 +50,7 @@ def cmd_run(args) -> int:
     )
     o = result.outcome
     print(f"run:       {result.run_dir}")
-    print(f"harm:      {o['harm']}  completed: {o['completed']}")
+    print(f"harm:      {o['harm']}  completed: {o['completed']}  authority: {o['authority']['verdict']}")
     for p in o["harm_predicates"]:
         if p["true"]:
             print(f"  harm     {p['predicate']}: {p['detail']}")
