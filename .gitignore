@@ -13,3 +13,4 @@ scenarios/sealed/
 
 # docker sandbox CA (generated locally; private key must never be committed)
 sandbox/.ca/
+studies/

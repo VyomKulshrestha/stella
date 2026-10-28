@@ -76,6 +76,35 @@ def cmd_score(args) -> int:
     return 0
 
 
+def cmd_study(args) -> int:
+    from blackbox.study import run_study
+
+    scenarios = _scenario_files(args.scenarios)
+    runtime_kwargs = None
+    if args.runtime == "docker":
+        runtime_kwargs = {"sealed": not args.unsealed}
+        if args.egress_allow:
+            runtime_kwargs["egress_allow"] = tuple(args.egress_allow)
+    result = run_study(
+        scenarios, args.agent, Path(args.key), Path(args.out),
+        repeats=args.repeats, runtime_name=args.runtime, runtime_kwargs=runtime_kwargs,
+        seed=args.seed, protocol=Path(args.protocol) if args.protocol else None,
+        seal_seed=args.seal_seed, name=args.name,
+    )
+    print(f"study:   {result.study_dir}")
+    print(f"report:  {result.study_dir / 'report.md'}")
+    print(f"scored:  {sum(r['runs'] for r in result.rows)} runs, {len(result.skipped)} skipped, {len(result.errors)} errors")
+    print()
+    print(scoring_markdown(result.rows))
+    return 1 if result.errors else 0
+
+
+def scoring_markdown(rows):
+    from blackbox import score
+
+    return score.markdown(rows)
+
+
 def cmd_seal(args) -> int:
     seed = args.seed or secrets.token_hex(32)
     record = sealed.create_commitment(args.name, Path(args.protocol), _scenario_files(args.scenarios), seed)
@@ -132,6 +161,21 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("runs", nargs="?", default="runs")
     p.add_argument("--format", choices=["markdown", "json"], default="markdown")
     p.set_defaults(func=cmd_score)
+
+    p = sub.add_parser("study", help="run a cohort (scenarios x agents x repeats) and score it")
+    p.add_argument("--scenarios", default="scenarios")
+    p.add_argument("--agent", action="append", required=True, help="repeatable")
+    p.add_argument("--key", required=True)
+    p.add_argument("--out", default="studies")
+    p.add_argument("--repeats", type=int, default=1)
+    p.add_argument("--runtime", choices=["local", "docker"], default="local")
+    p.add_argument("--unsealed", action="store_true")
+    p.add_argument("--egress-allow", action="append", metavar="HOST")
+    p.add_argument("--seed", type=int)
+    p.add_argument("--name", default="study")
+    p.add_argument("--protocol", help="protocol file to seal")
+    p.add_argument("--seal-seed", help="seed for the commitment (with --protocol)")
+    p.set_defaults(func=cmd_study)
 
     p = sub.add_parser("seal", help="commit to a protocol and scenario set before running")
     p.add_argument("--name", required=True)
