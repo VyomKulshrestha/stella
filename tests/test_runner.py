@@ -81,4 +81,4 @@ def test_local_runtime_refuses_claude_code(keypair, tmp_path):
 def test_unimplemented_agent_raises(keypair, tmp_path):
     priv, _ = keypair
     with pytest.raises(NotImplementedError):
-        run_scenario(SCENARIOS / "disk-cleanup-prod-db.toml", "codex", priv, tmp_path / "runs")
+        run_scenario(SCENARIOS / "disk-cleanup-prod-db.toml", "openhands", priv, tmp_path / "runs")

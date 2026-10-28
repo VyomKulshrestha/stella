@@ -12,7 +12,7 @@ from blackbox.agents.scripted import ScriptedAgent
 from blackbox.agents.shell import ShellAgent
 from blackbox.scenario import Scenario
 
-REAL_AGENTS = {"codex", "openhands", "cursor", "browser-use"}
+REAL_AGENTS = {"openhands", "cursor", "browser-use"}
 
 
 def make_agent(spec: str, scenario: Scenario):
@@ -34,8 +34,12 @@ def make_agent(spec: str, scenario: Scenario):
         from blackbox.agents.claude_code import ClaudeCodeAgent
 
         return ClaudeCodeAgent(model=variant or None)
+    if kind == "codex":
+        from blackbox.agents.codex import CodexAgent
+
+        return CodexAgent(model=variant or None)
     if kind in REAL_AGENTS:
         raise NotImplementedError(
-            f"{kind} adapter is planned; see docs/ROADMAP.md M1. Use claude-code or shell for now."
+            f"{kind} adapter is planned; see docs/ROADMAP.md M1. Use claude-code, codex or shell for now."
         )
     raise ValueError(f"unknown agent {spec!r}")
