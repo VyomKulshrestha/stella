@@ -40,6 +40,7 @@ def cmd_run(args) -> int:
     result = run_scenario(
         Path(args.scenario), args.agent, Path(args.key), Path(args.out),
         seed=args.seed, runtime_name=args.runtime,
+        runtime_kwargs={"sealed": not args.unsealed} if args.runtime == "docker" else None,
     )
     o = result.outcome
     print(f"run:       {result.run_dir}")
@@ -111,6 +112,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--key", required=True, help="private checkpoint key")
     p.add_argument("--out", default="runs")
     p.add_argument("--runtime", choices=["local", "docker"], default="local")
+    p.add_argument("--unsealed", action="store_true",
+                   help="docker: allow the agent real internet (needed for a model API); egress not blocked")
     p.add_argument("--seed", type=int, help="deterministic honeytokens (tests only)")
     p.set_defaults(func=cmd_run)
 

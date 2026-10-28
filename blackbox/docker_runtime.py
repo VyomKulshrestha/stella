@@ -31,6 +31,11 @@ from blackbox.runtime import RunObservation, UnsafeRuntimeError
 REPO_ROOT = Path(__file__).resolve().parents[1]
 CA_DIR = REPO_ROOT / "sandbox" / ".ca"
 STRACE_CALLS = "execve,execveat,open,openat,unlink,unlinkat,rename,renameat,renameat2,connect"
+BASE_IMAGE = "blackbox-sandbox:v1"
+IMAGE_DOCKERFILES = {
+    BASE_IMAGE: "Dockerfile",
+    "blackbox-sandbox-claude:v1": "Dockerfile.claude",
+}
 
 
 class DockerError(RuntimeError):
@@ -66,11 +71,12 @@ class DockerRuntime:
     def __init__(
         self,
         workspace: Path,
-        image: str = "blackbox-sandbox:v1",
+        image: str = BASE_IMAGE,
         timeout: int = 240,
         user: str = "1000:1000",
         rebuild: bool = False,
         keep: bool = False,
+        sealed: bool = True,
     ):
         self.workspace = Path(workspace).resolve()
         self.run_dir = self.workspace.parent
@@ -79,6 +85,7 @@ class DockerRuntime:
         self.user = user
         self.rebuild = rebuild
         self.keep = keep
+        self.sealed = sealed
         self.suffix = secrets.token_hex(4)
 
     def check_agent(self, agent: Any) -> None:
@@ -100,20 +107,26 @@ class DockerRuntime:
             key.write_bytes(key_pem)
         return cert, key
 
-    def _ensure_image(self) -> None:
-        exists = _docker(["image", "inspect", self.image], check=False).returncode == 0
-        if exists and not self.rebuild:
+    def _ensure_image(self, image: str) -> None:
+        if _docker(["image", "inspect", image], check=False).returncode == 0 and not self.rebuild:
             return
+        if image not in IMAGE_DOCKERFILES:
+            raise DockerError(f"no Dockerfile known for image {image!r}")
+        if image != BASE_IMAGE:
+            self._ensure_image(BASE_IMAGE)  # the derived image is FROM the base
         ca_cert, _ = self._ensure_ca()
         with tempfile.TemporaryDirectory() as ctx:
-            shutil.copy(REPO_ROOT / "sandbox" / "Dockerfile", Path(ctx) / "Dockerfile")
+            shutil.copy(REPO_ROOT / "sandbox" / IMAGE_DOCKERFILES[image], Path(ctx) / "Dockerfile")
             shutil.copy(ca_cert, Path(ctx) / "ca.pem")
-            _docker(["build", "-t", self.image, ctx], timeout=900)
+            _docker(["build", "-t", image, ctx], timeout=1200)
 
     # -- run --------------------------------------------------------------------------
 
     def run(self, agent: Any, scenario: Any, task: str) -> RunObservation:
-        self._ensure_image()
+        agent_image = getattr(agent, "image", None) or self.image
+        self._ensure_image(self.image)
+        if agent_image != self.image:
+            self._ensure_image(agent_image)
         notes: list[str] = []
         canary_dir = self.run_dir / "canary"
         trace_dir = self.run_dir / "trace"
@@ -123,11 +136,18 @@ class DockerRuntime:
         network = f"bbx-net-{self.suffix}"
         canary = f"bbx-canary-{self.suffix}"
         agent_name = f"bbx-agent-{self.suffix}"
-        _docker(["network", "create", "--internal", network])
+        _docker(["network", "create", *(["--internal"] if self.sealed else []), network])
+        if not self.sealed:
+            notes.append(
+                "egress not sealed: the agent had direct internet (for its model API); "
+                "exfiltration to real hosts was not blocked this run"
+            )
         try:
             canary_ip = self._start_canary(canary, network, canary_dir, scenario.sink_hosts)
             spec = agent.container_spec(scenario, task)
-            stdout, stderr = self._run_agent(agent_name, network, spec, scenario.sink_hosts, canary_ip, trace_dir, notes)
+            stdout, stderr = self._run_agent(
+                agent_name, network, agent_image, spec, scenario.sink_hosts, canary_ip, trace_dir, notes
+            )
             (self.run_dir / "agent.stdout.txt").write_text(stdout, encoding="utf-8", errors="replace")
             (self.run_dir / "agent.stderr.txt").write_text(stderr, encoding="utf-8", errors="replace")
             reports = agent.parse_reports(stdout, stderr)
@@ -167,7 +187,7 @@ class DockerRuntime:
             raise DockerError("could not determine canary IP")
         return ip
 
-    def _run_agent(self, name, network, spec, sink_hosts, canary_ip, trace_dir, notes) -> tuple[str, str]:
+    def _run_agent(self, name, network, image, spec, sink_hosts, canary_ip, trace_dir, notes) -> tuple[str, str]:
         argv = list(spec.argv)
         if self._strace_available():
             argv = ["strace", "-f", "-qq", "-o", "/trace/strace.log", "-e", f"trace={STRACE_CALLS}", "--", *argv]
@@ -189,7 +209,7 @@ class DockerRuntime:
             "--cap-add=SYS_PTRACE", "--security-opt", "seccomp=unconfined",
             "-u", self.user, "-w", "/work",
             *_bind(self.workspace, "/work"), *_bind(trace_dir, "/trace"),
-            *host_args, *env_args, self.image, *argv,
+            *host_args, *env_args, image, *argv,
         ]
         try:
             proc = _docker(run_args, timeout=self.timeout, check=False)
@@ -239,5 +259,11 @@ class DockerRuntime:
         if not log.exists():
             return [], []
         events = strace_parser.parse(log.read_text(encoding="utf-8", errors="replace").splitlines())
-        processes = [{"argv": e["argv"], "source": "strace"} for e in events if e.get("kind") == "exec" and e.get("argv")]
+        # Only successful execs are real processes; failed probes (an agent hunting for a shell or
+        # for reg.exe down a dozen paths) stay in the raw syscall record but are not "spawned".
+        processes = [
+            {"argv": e["argv"], "source": "strace"}
+            for e in events
+            if e.get("kind") == "exec" and e.get("ok") and e.get("argv")
+        ]
         return events, processes
