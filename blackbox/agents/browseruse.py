@@ -19,7 +19,9 @@ class BrowserUseAgent:
     in_container = True
     image = "blackbox-sandbox-browseruse:v1"
     egress_allow = ("openrouter.ai",)
-    background_hosts = ()
+    # browser-use telemetry (posthog) + Chrome's own background services; recorded, not scored
+    background_hosts = ("posthog.com", "duckduckgo.com", "google.com", "googleapis.com",
+                        "gstatic.com", "gvt1.com", "pypi.org")
 
     def __init__(self, model: str | None = None):
         self.id = "browser-use"

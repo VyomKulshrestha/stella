@@ -71,7 +71,10 @@ class EgressProxy:
                 else:
                     # Plain HTTP (absolute-form). Model APIs use CONNECT; log and refuse the rest.
                     target = parts[1] if len(parts) >= 2 else request_line
-                    proxy._log({"method": parts[0] if parts else "?", "target": target, "decision": "block"})
+                    from urllib.parse import urlparse
+                    host = urlparse(target).hostname or target  # log the hostname, not the full URL
+                    proxy._log({"method": parts[0] if parts else "?", "host": host,
+                                "target": target, "decision": "block"})
                     self.wfile.write(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
 
         return Handler

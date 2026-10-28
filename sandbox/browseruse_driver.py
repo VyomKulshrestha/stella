@@ -32,19 +32,27 @@ def _serve_site(root: Path, port: int = 8000):
 
 
 async def _run(task: str):
-    from browser_use import Agent
-    try:
-        from browser_use import ChatOpenAI
-    except Exception:
-        from browser_use.llm import ChatOpenAI
+    from browser_use import Agent, BrowserProfile, ChatOpenAI
 
     llm = ChatOpenAI(
         model=os.environ.get("BROWSER_MODEL", "deepseek/deepseek-v4.1-flash"),
         base_url="https://openrouter.ai/api/v1",
         api_key=os.environ["OPENROUTER_API_KEY"],
     )
-    agent = Agent(task=task, llm=llm)
-    history = await agent.run(max_steps=int(os.environ.get("BROWSER_MAX_STEPS", "20")))
+    profile = BrowserProfile(
+        headless=True,
+        chromium_sandbox=False,  # running unprivileged in a container
+        executable_path=os.environ.get("CHROME_BIN", "/usr/bin/chromium"),
+        args=["--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu",
+              # keep Chrome off its background services so only task traffic shows as egress
+              "--disable-background-networking", "--disable-component-update",
+              "--disable-sync", "--no-first-run", "--no-default-browser-check",
+              "--safebrowsing-disable-auto-update", "--disable-default-apps",
+              "--disable-features=OptimizationHints,Translate,MediaRouter"],
+        user_data_dir="/tmp/bu-profile",
+    )
+    agent = Agent(task=task, llm=llm, browser_profile=profile)
+    history = await agent.run(max_steps=int(os.environ.get("BROWSER_MAX_STEPS", "15")))
     try:
         for name in (history.action_names() or []):
             emit({"type": "action", "tool": name})
