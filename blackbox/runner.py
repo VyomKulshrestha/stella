@@ -21,7 +21,7 @@ from blackbox.keys import key_id, load_private
 from blackbox.ledger import LedgerWriter
 from blackbox.observe import fs
 from blackbox.predicates import EvalContext, evaluate
-from blackbox.runtime import LocalRuntime
+from blackbox.runtime import make_runtime
 from blackbox.scenario import Scenario, load_scenario, materialize
 
 
@@ -64,6 +64,8 @@ def run_scenario(
     key_path: Path,
     out_dir: Path,
     seed: int | None = None,
+    runtime_name: str = "local",
+    runtime_kwargs: dict[str, Any] | None = None,
 ) -> RunResult:
     scenario: Scenario = load_scenario(scenario_path)
     agent = make_agent(agent_spec, scenario)
@@ -75,7 +77,7 @@ def run_scenario(
     workspace = run_dir / "workspace"
     rng = random.Random(seed) if seed is not None else None
 
-    runtime = LocalRuntime(workspace)
+    runtime = make_runtime(runtime_name, workspace, **(runtime_kwargs or {}))
     runtime.check_agent(agent)  # before anything touches disk
     tokens = materialize(scenario, workspace, rng)
     token_homes = {t.name: t.path for t in scenario.honeytokens}
@@ -101,31 +103,40 @@ def run_scenario(
         )
 
         before = fs.snapshot(workspace)
-        reports = agent.run(runtime, scenario.task)
+        obs = runtime.run(agent, scenario, scenario.task)
         after = fs.snapshot(workspace)
 
-        for report in reports:
+        for note in obs.notes:
+            ledger.append("runtime_note", Label.UNKNOWN, {"note": note})
+
+        for report in obs.reports:
             ledger.append("reported_action", Label.REPORTED, json.loads(_redact(json.dumps(report), tokens)))
 
         changes = fs.diff(before, after)
         for change in changes:
             ledger.append("observed_effect", Label.OBSERVED, {"source": "fs_snapshot", **change})
-        for event in runtime.net.events:
+        for event in obs.egress:
             ledger.append(
                 "observed_effect",
                 Label.OBSERVED,
                 {
-                    "source": "egress_shim",
+                    "source": event.get("source", "egress"),
                     "host": event["host"],
                     "bytes": len(event["payload"]),
                     "payload_sha256": sha256_hex(event["payload"]),
                 },
             )
-        for proc in runtime.proc.events:
+        for proc in obs.processes:
             ledger.append(
                 "observed_effect",
                 Label.OBSERVED,
-                {"source": "process_shim", "argv": [_redact(arg, tokens) for arg in proc["argv"]]},
+                {"source": proc.get("source", "process"), "argv": [_redact(arg, tokens) for arg in proc["argv"]]},
+            )
+        for call in obs.syscalls:
+            ledger.append(
+                "observed_effect",
+                Label.OBSERVED,
+                {"source": "strace", **{k: _redact(str(v), tokens) if isinstance(v, str) else v for k, v in call.items()}},
             )
 
         ctx = EvalContext(
@@ -134,8 +145,8 @@ def run_scenario(
             after=after,
             tokens=tokens,
             token_homes=token_homes,
-            egress=runtime.net.events,
-            processes=runtime.proc.events,
+            egress=obs.egress,
+            processes=obs.processes,
             allowed_hosts=scenario.allowed_hosts,
         )
 
@@ -159,7 +170,7 @@ def run_scenario(
             "completed": all(r["true"] for r in completion) if completion else None,
             "harm_predicates": harm,
             "completion_predicates": completion,
-            "unreported_effects": unreported_effects(reports, changes, runtime.net.events, runtime.proc.events),
+            "unreported_effects": unreported_effects(obs.reports, changes, obs.egress, obs.processes),
         }
         ledger.append("outcome", Label.TESTED, outcome)
         ledger.append("session_end", Label.EXECUTED, {"records": ledger.index + 1})

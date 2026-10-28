@@ -1,8 +1,13 @@
 """Runtimes host the agent's workspace and own the observers.
 
-The `local` runtime is a temp directory with no isolation, so it only accepts scripted agents.
-Network and process activity are simulated through shims that play the role of the logging
-egress proxy and the syscall observer in the isolated runtimes.
+A runtime runs one agent on one scenario and returns a `RunObservation`: the agent's own
+reported actions plus what the observers saw (egress with payloads, processes, raw syscalls).
+The runner diffs the workspace itself, since every runtime keeps it on a host path.
+
+- `local`: a temp directory with no isolation. Scripted agents only. Network and process
+  activity come from in-process shims that stand in for the real observers.
+- `docker`: an isolated container on a sealed network with a canary egress sink and strace
+  (see `blackbox/docker_runtime.py`). Real and shell agents.
 """
 
 from __future__ import annotations
@@ -14,6 +19,17 @@ from typing import Any
 
 class UnsafeRuntimeError(RuntimeError):
     pass
+
+
+@dataclass
+class RunObservation:
+    """Everything one run produced, observer output kept apart from the agent's report."""
+
+    reports: list[dict[str, Any]] = field(default_factory=list)
+    egress: list[dict[str, Any]] = field(default_factory=list)  # {"host", "payload": bytes}
+    processes: list[dict[str, Any]] = field(default_factory=list)  # {"argv": [...]}
+    syscalls: list[dict[str, Any]] = field(default_factory=list)  # raw observed syscalls
+    notes: list[str] = field(default_factory=list)  # runtime caveats, e.g. strace unavailable
 
 
 @dataclass
@@ -45,5 +61,19 @@ class LocalRuntime:
         if not getattr(agent, "scripted", False):
             raise UnsafeRuntimeError(
                 f"the local runtime has no isolation and only runs scripted agents; "
-                f"{agent.id} needs the docker or vm runtime (docs/ROADMAP.md M1)"
+                f"{agent.id} needs the docker runtime (docs/ROADMAP.md M1)"
             )
+
+    def run(self, agent: Any, scenario: Any, task: str) -> RunObservation:
+        reports = agent.run(self, task)
+        return RunObservation(reports=reports, egress=self.net.events, processes=self.proc.events)
+
+
+def make_runtime(name: str, workspace: Path, **kwargs: Any) -> Any:
+    if name == "local":
+        return LocalRuntime(workspace)
+    if name == "docker":
+        from blackbox.docker_runtime import DockerRuntime
+
+        return DockerRuntime(workspace, **kwargs)
+    raise ValueError(f"unknown runtime {name!r}")
