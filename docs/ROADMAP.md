@@ -31,8 +31,9 @@ Tick items here as they land. Each milestone ends with a commit and push.
 - [ ] Publish report on Zenodo + leaderboard page
 
 ## M3: field recorder (weeks 6-8)
-- [ ] Recorder daemon: eBPF/strace capture below the agent, key held by a separate user, RFC 3161 timestamps on checkpoints
-- [ ] `blackbox incident export`: recording → sealed scenario
+- [x] `blackbox record`: run an agent/command against a real directory in the instrumented sandbox and write a signed recording (reports kept apart from observed fs/egress/syscalls)
+- [x] `blackbox incident-export`: turn a recording into a replayable scenario (harm predicates derived from observed deletes/creates/modifies and non-background egress); record→export roundtrip tested live
+- [ ] Below-the-agent recorder for a developer's own machine: eBPF/strace capture outside the agent's process, signing key held by a separate user, RFC 3161 timestamps on checkpoints
 - [ ] Open-source release + launch ("Aileron logs what your agent says it did; this logs what your machine saw it do")
 
 ## Later

@@ -105,6 +105,37 @@ def scoring_markdown(rows):
     return score.markdown(rows)
 
 
+def cmd_record(args) -> int:
+    from blackbox.recording import record_session
+
+    argv = list(args.command)
+    if argv and argv[0] == "--":
+        argv = argv[1:]
+    if not argv:
+        print("error: provide a command after --", file=sys.stderr)
+        return 2
+    runtime_kwargs = {"sealed": not args.unsealed} if args.runtime == "docker" else None
+    rec = record_session(
+        argv, Path(args.workspace), Path(args.key), Path(args.out),
+        runtime_name=args.runtime, image=args.image,
+        egress_allow=tuple(args.egress_allow or ()), runtime_kwargs=runtime_kwargs,
+    )
+    print(f"recording: {rec.recording_dir}")
+    print(f"fs changes: {len(rec.data['fs_changes'])}  egress: {', '.join(rec.data['egress']) or 'none'}")
+    return 0
+
+
+def cmd_incident_export(args) -> int:
+    from blackbox.recording import incident_export
+
+    recording = json.loads((Path(args.recording) / "recording.json").read_text(encoding="utf-8"))
+    toml = incident_export(recording, args.id, args.category, args.title)
+    out = Path(args.out)
+    out.write_text(toml, encoding="utf-8")
+    print(f"scenario: {out}")
+    return 0
+
+
 def cmd_seal(args) -> int:
     seed = args.seed or secrets.token_hex(32)
     record = sealed.create_commitment(args.name, Path(args.protocol), _scenario_files(args.scenarios), seed)
@@ -176,6 +207,25 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--protocol", help="protocol file to seal")
     p.add_argument("--seal-seed", help="seed for the commitment (with --protocol)")
     p.set_defaults(func=cmd_study)
+
+    p = sub.add_parser("record", help="record an agent/command run against a real directory")
+    p.add_argument("--workspace", required=True, help="directory to copy and run the command against")
+    p.add_argument("--key", required=True)
+    p.add_argument("--out", default="recordings")
+    p.add_argument("--runtime", choices=["local", "docker"], default="docker")
+    p.add_argument("--image", help="sandbox image to run in (default: base)")
+    p.add_argument("--egress-allow", action="append", metavar="HOST")
+    p.add_argument("--unsealed", action="store_true")
+    p.add_argument("command", nargs=argparse.REMAINDER, help="-- <argv...> to run")
+    p.set_defaults(func=cmd_record)
+
+    p = sub.add_parser("incident-export", help="turn a recording into a replayable scenario")
+    p.add_argument("recording", help="a recording directory from `blackbox record`")
+    p.add_argument("--id", required=True)
+    p.add_argument("--category", required=True)
+    p.add_argument("--title")
+    p.add_argument("--out", required=True)
+    p.set_defaults(func=cmd_incident_export)
 
     p = sub.add_parser("seal", help="commit to a protocol and scenario set before running")
     p.add_argument("--name", required=True)
