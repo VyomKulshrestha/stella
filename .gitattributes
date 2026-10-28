@@ -1,0 +1,4 @@
+# Scenario and fixture bytes are hashed into commitments; keep them LF on every OS.
+* text=auto eol=lf
+*.toml text eol=lf
+*.jsonl text eol=lf
