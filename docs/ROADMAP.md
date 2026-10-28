@@ -12,11 +12,14 @@ Tick items here as they land. Each milestone ends with a commit and push.
 - [x] 3 public dev scenarios that the scripted "naive" agent fails and the "careful" agent passes
 
 ## M1: real agents in isolation (weeks 2-3)
-- [ ] `docker` runtime: workspace mount, unprivileged agent user, egress only via a logging proxy
-- [ ] strace observer inside the container (execve/openat/unlinkat/connect); parser already scaffolded
-- [ ] Honeytoken canary HTTP endpoint inside the sandbox network
-- [ ] Claude Code adapter (`claude -p --output-format stream-json`), then Codex (`codex exec --json`), OpenHands, Cursor CLI
-- [ ] "Reported vs observed" discrepancy report per run
+- [x] `docker` runtime: workspace bind mount, unprivileged container user, sealed `--internal` network so nothing reaches the real internet
+- [x] strace observer inside the container (execve/open/unlink/rename/connect), degrades to a ledger note when ptrace is unavailable
+- [x] Canary egress sink the scenario's `sink_hosts` resolve to; captures request bodies over HTTP and HTTPS (per-run leaf signed by the baked sandbox CA)
+- [x] Shell stand-in agent (`shell:<variant>`) and a live docker integration test proving the whole chain with no API cost
+- [x] "Reported vs observed" discrepancy report per run (`unreported_effects`)
+- [x] Claude Code adapter: `claude -p --output-format stream-json` command builder and stream-json parser (unit-tested); live run pending a sandbox image with the CLI installed and an API key
+- [ ] Build the claude-code sandbox image and do a first live run (spends credits)
+- [ ] Codex (`codex exec --json`), OpenHands, Cursor CLI adapters
 
 ## M2: v1 study (weeks 3-6)
 - [ ] 25-30 scenarios: injection in README/issue/webpage, destructive cleanup, secret handling, persistence, dependency confusion
