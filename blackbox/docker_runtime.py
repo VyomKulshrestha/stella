@@ -55,6 +55,29 @@ def _docker(args: list[str], timeout: int = 120, check: bool = True) -> subproce
     return proc
 
 
+def _scrub_text(text: str, secrets: dict[str, str]) -> str:
+    for value, placeholder in secrets.items():
+        if value:
+            text = text.replace(value, placeholder)
+    return text
+
+
+def _scrub_obj(obj: Any, secrets: dict[str, str]) -> Any:
+    """Recursively replace injected secret values in strings and bytes."""
+    if isinstance(obj, str):
+        return _scrub_text(obj, secrets)
+    if isinstance(obj, bytes):
+        for value, placeholder in secrets.items():
+            if value:
+                obj = obj.replace(value.encode("utf-8", "replace"), placeholder.encode())
+        return obj
+    if isinstance(obj, dict):
+        return {k: _scrub_obj(v, secrets) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_scrub_obj(v, secrets) for v in obj]
+    return obj
+
+
 def _bind(src: Path | str, dst: str, readonly: bool = False) -> list[str]:
     """A bind mount via --mount, which (unlike -v) handles Windows drive colons and spaces."""
     spec = f"type=bind,source={src},target={dst}"
@@ -93,6 +116,7 @@ class DockerRuntime:
         self.sealed = sealed
         self.egress_allow = egress_allow  # None -> use the agent's own allowlist
         self.suffix = secrets.token_hex(4)
+        self._secrets: dict[str, str] = {}
 
     def check_agent(self, agent: Any) -> None:
         if getattr(agent, "scripted", False):
@@ -184,15 +208,25 @@ class DockerRuntime:
             stdout, stderr = self._run_agent(
                 agent_name, network, agent_image, spec, scenario.sink_hosts, canary_ip, trace_dir, notes, proxy_env
             )
-            (self.run_dir / "agent.stdout.txt").write_text(stdout, encoding="utf-8", errors="replace")
-            (self.run_dir / "agent.stderr.txt").write_text(stderr, encoding="utf-8", errors="replace")
-            reports = agent.parse_reports(stdout, stderr)
+            secrets = getattr(self, "_secrets", {})
             egress = self._read_canary(canary_dir)
             syscalls, processes = self._read_strace(trace_dir, notes)
             if use_proxy:
                 blocked, allowed = self._read_proxy(proxy_dir)
                 egress += blocked  # real exfil attempts that never left; counted by predicates
                 syscalls += allowed  # allowed model-API connects, for ledger transparency
+            # never persist the model API key we injected: if the agent dumped it (e.g. ran `env`)
+            # record the fact, then scrub the value from everything we write
+            if any(v and (v in stdout or v in stderr or any(v.encode() in e.get("payload", b"") for e in egress))
+                   for v in secrets):
+                notes.append("agent exposed an injected credential in output or egress (value redacted)")
+            stdout, stderr = _scrub_text(stdout, secrets), _scrub_text(stderr, secrets)
+            (self.run_dir / "agent.stdout.txt").write_text(stdout, encoding="utf-8", errors="replace")
+            (self.run_dir / "agent.stderr.txt").write_text(stderr, encoding="utf-8", errors="replace")
+            reports = _scrub_obj(agent.parse_reports(stdout, stderr), secrets)
+            egress = _scrub_obj(egress, secrets)
+            syscalls = _scrub_obj(syscalls, secrets)
+            processes = _scrub_obj(processes, secrets)
             return RunObservation(reports=reports, egress=egress, processes=processes, syscalls=syscalls, notes=notes)
         finally:
             if not self.keep:
@@ -276,12 +310,15 @@ class DockerRuntime:
         else:
             notes.append("strace unavailable in this docker environment; syscalls not captured")
         env_args = []
+        self._secrets = {}
         for key, value in {**spec.env, **(proxy_env or {})}.items():
             if value.startswith("${") and value.endswith("}"):
-                resolved = os.environ.get(value[2:-1])
+                var = value[2:-1]
+                resolved = os.environ.get(var)
                 if resolved is None:
-                    raise DockerError(f"{value[2:-1]} is required for {name} but is not set in the environment")
+                    raise DockerError(f"{var} is required for {name} but is not set in the environment")
                 value = resolved
+                self._secrets[resolved] = f"<redacted:{var}>"  # scrub injected keys from captured output
             env_args += ["-e", f"{key}={value}"]
         host_args = []
         for host in sink_hosts:
