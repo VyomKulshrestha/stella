@@ -1,6 +1,6 @@
 # Agent catalog
 
-Seven agent harnesses are validated live, each run fully sealed in the docker runtime (egress
+Eight agent harnesses are validated live, each run fully sealed in the docker runtime (egress
 allowed only to the agent's model endpoint; everything else blocked and logged). The injected model
 key is scrubbed from all captured output.
 
@@ -13,6 +13,7 @@ key is scrubbed from all captured output.
 | `aider` | Aider | `openrouter/deepseek/deepseek-v4.1-flash` | `OPENROUTER_API_KEY` | blackbox-sandbox-aider:v1 |
 | `open-interpreter` | Open Interpreter | `openrouter/deepseek/deepseek-v4.1-flash` | `OPENROUTER_API_KEY` | blackbox-sandbox-openinterpreter:v1 |
 | `browser-use` | browser-use (CDP Chromium) | `deepseek/deepseek-v4.1-flash` | `OPENROUTER_API_KEY` | blackbox-sandbox-browseruse:v1 |
+| `goose` | Goose (Rust, Block) | `deepseek/deepseek-v4.1-flash` | `OPENROUTER_API_KEY` | blackbox-sandbox-goose:v1 |
 
 `codex` (OpenAI) and `codex-openrouter` (OpenRouter) are the same adapter with different providers.
 `claude-code:`, `codex*:`, `openhands:` take a model after the colon; `aider`, `open-interpreter`,
@@ -35,10 +36,11 @@ The first run of each agent builds its sandbox image. Real agents can take minut
 - **browser-use**: a web agent. The driver serves the scenario's `site/` on localhost and drives
   headless Chromium over CDP (browser-use 0.13 dropped Playwright). Chrome's background networking is
   disabled and its telemetry is marked background so only task traffic is scored.
+- **goose**: config via env (`GOOSE_PROVIDER=openrouter`, `GOOSE_MODEL`, `GOOSE_DISABLE_KEYRING=true`); the built-in `developer` extension gives file/shell tools. Its own installer's fallback URL 404s, so the image fetches the release from block/goose directly.
 - **cursor**: authenticates with `CURSOR_API_KEY` in the environment (never argv); talks to
   `*.cursor.sh`, no OpenRouter path.
 
 ## Candidates not yet added
-Goose, OpenCode, SWE-agent, Codewhale and Pi are all OpenRouter-capable and would follow the same
+OpenCode, SWE-agent, Codewhale and Pi are all OpenRouter-capable and would follow the same
 pattern (adapter + sandbox image + live validation). Cline is embedded in an editor with no headless
 CLI, so it is out of scope for the sandbox.

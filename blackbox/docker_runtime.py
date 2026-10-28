@@ -41,6 +41,7 @@ IMAGE_DOCKERFILES = {
     "blackbox-sandbox-browseruse:v1": "Dockerfile.browseruse",
     "blackbox-sandbox-aider:v1": "Dockerfile.aider",
     "blackbox-sandbox-openinterpreter:v1": "Dockerfile.openinterpreter",
+    "blackbox-sandbox-goose:v1": "Dockerfile.goose",
 }
 
 

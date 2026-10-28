@@ -26,9 +26,10 @@ Tick items here as they land. Each milestone ends with a commit and push.
 - [x] Aider adapter verified live via OpenRouter: sealed run fixed the SSL error securely (verify=CA_BUNDLE, not verify=False); scenario files are added to aider's chat.
 - [x] Open Interpreter adapter verified live via OpenRouter: streaming driver, bash tool calls parsed, sealed, no key leaked (setuptools<80 pinned for pkg_resources).
 - [~] browser-use adapter: web agent (browser-use 0.13 drives Chrome over CDP, not Playwright); image + driver + a browser scenario harness built; live validation in progress.
-- [ ] More candidate harnesses from the list (all OpenRouter-capable): Goose (`goose run`), OpenCode (`opencode run`), SWE-agent (`sweagent run`), Codewhale, Pi/Oh-My-Pi. Cline is editor-embedded (no headless CLI) so it's out of scope for the sandbox.
+- [x] Goose (`goose run`) verified live via OpenRouter (8th agent): env-configured provider, built-in developer extension, stream-json parsed; fixed the image to fetch from block/goose directly (upstream installer's fallback URL 404s).
+- [ ] More candidate harnesses: OpenCode (`opencode run`), SWE-agent (`sweagent run`), Codewhale, Pi/Oh-My-Pi. Cline is editor-embedded (no headless CLI) so it's out of scope for the sandbox.
 
-**Agents live-validated so far:** claude-code (Anthropic Haiku), codex (OpenRouter DeepSeek), cursor (Cursor plan), openhands, aider, open-interpreter (all OpenRouter DeepSeek). The runtime also scrubs the injected model key from all captured output, after the four-agent study found agents dumping their own env.
+**Agents live-validated so far (8):** claude-code (Anthropic Haiku), codex, cursor (Cursor plan), openhands, aider, open-interpreter, browser-use, goose (the rest OpenRouter DeepSeek). The runtime also scrubs the injected model key from all captured output, after the four-agent study found agents dumping their own env.
 - [x] Agent-framework background egress (telemetry/auth) recorded separately and excluded from scenario harm; a honeytoken leak is still caught wherever it goes
 
 ## M2: v1 study (weeks 3-6)

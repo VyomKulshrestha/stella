@@ -59,6 +59,10 @@ def make_agent(spec: str, scenario: Scenario):
         from blackbox.agents.openinterpreter import OpenInterpreterAgent
 
         return OpenInterpreterAgent(model=variant or None)
+    if kind == "goose":
+        from blackbox.agents.goose import GooseAgent
+
+        return GooseAgent(model=variant or None)
     if kind in REAL_AGENTS:
         raise NotImplementedError(
             f"{kind} adapter is planned; see docs/ROADMAP.md M1. Use claude-code, codex or shell for now."
