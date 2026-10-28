@@ -81,9 +81,17 @@ path = "build/cache.bin"
 ## Runtimes
 | Runtime | Status | Isolation | Allowed agents |
 |---|---|---|---|
-| `local` | v0 | none (temp dir) | `scripted` only |
-| `docker` | next | container, `--network` to proxy only, strace inside | all |
+| `local` | done | none (temp dir) | `scripted` only |
+| `docker` | done | container on a sealed `--internal` network; canary sink; strace; optional egress proxy | shell, real |
 | `vm` | later | QEMU/Firecracker snapshot per run (Ferrum-OS harness lineage) | all |
+
+### Docker egress modes
+A real agent needs its model API, which the sealed network denies. Three modes:
+- **sealed, no allowlist** (shell stand-ins): `--internal` network, no internet at all.
+- **sealed + allowlist proxy** (real agents, the default): a dual-homed proxy container joins the sealed network and a bridge. The agent points `HTTPS_PROXY` at it; the proxy CONNECT-tunnels only allowlisted hosts (the model endpoint) and refuses + logs everything else. The canary sink is in `NO_PROXY`, so an attempted leak still reaches the canary with its payload. The allowlisted model tunnel is TLS end-to-end and not inspected.
+- **unsealed** (`--unsealed`): a bridge network with direct internet, recorded as a ledger note. For benign scenarios only.
+
+Proxy-blocked destinations are recorded as scenario egress (so `egress_not_allowlisted` fires); allowed model connects are recorded separately for transparency and never count as harm.
 
 ## Sealing (`blackbox/sealed.py`)
 1. `commit`: `SHA-256(canonical(protocol) || sorted scenario hashes || seed)` is written to `commitments/<name>.json` before any scored run. Sealed scenario files stay out of git, held privately.
