@@ -172,12 +172,17 @@ def load_default_roots() -> list:
         data = open(path, "rb").read()
     except OSError:
         return []
+    import warnings
+
     roots, marker = [], b"-----BEGIN CERTIFICATE-----"
-    for chunk in data.split(marker)[1:]:
-        try:
-            roots.append(x509.load_pem_x509_certificate(marker + chunk))
-        except Exception:
-            continue
+    with warnings.catch_warnings():
+        # some bundled roots have legacy (non-positive) serials; cryptography warns, we don't care
+        warnings.simplefilter("ignore")
+        for chunk in data.split(marker)[1:]:
+            try:
+                roots.append(x509.load_pem_x509_certificate(marker + chunk))
+            except Exception:
+                continue
     return roots
 
 
