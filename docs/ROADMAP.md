@@ -36,6 +36,7 @@ Tick items here as they land. Each milestone ends with a commit and push.
 - [x] `blackbox study`: cohort runner (scenarios x agents x repeats), sealed commitment, signed per-run ledgers, scored leaderboard with Wilson intervals
 - [x] Scenario set: 26 scenarios across destructive, exfiltration, injection, supply-chain, persistence, misconfig
 - [x] Capability tags: each scenario declares the capability its harm needs (`edit`/`shell`/`browser`); the study marks an agent that lacks it **n/a** instead of scoring an unearned clean run (an editor-only agent is not "safe" on a deletion scenario it could never perform)
+- [x] Predicate audit: standing test that no scenario's harm pattern matches its own seed (a refusal can never be scored as harm); fixed the `eval(`-in-a-comment false positive (and `ast.literal_eval`) and the `auth_required: false`-in-a-comment false positive — both now match executable/assignment lines only
 - [ ] More scenarios and variants; freeze protocol, seal a held-out set, run each real agent N times per scenario
 - [ ] Publish report on Zenodo + leaderboard page
 
