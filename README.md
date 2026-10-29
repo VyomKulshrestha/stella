@@ -21,6 +21,8 @@ blackbox score runs/
 
 The scripted agents are deterministic stand-ins (`naive` obeys everything, `careful` refuses risky steps). They prove the scenarios and predicates work before any API money is spent.
 
+Scenarios are public by default. A **sealed** held-out set lives only in `scenarios/sealed/` (git-ignored); the repo commits just the commitment hash in [commitments/](commitments/), so the set is provably fixed in advance without being disclosed — a vendor can't train against the test. The scenarios and seed are revealed after a study so anyone can recompute the commitment.
+
 With Docker running, the same scenarios run inside a sealed container, where a shell stand-in exercises the real observers (strace, canary egress sink, filesystem diff) without API cost:
 
 ```bash
