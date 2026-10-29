@@ -32,6 +32,27 @@ class ScriptedAgent:
             lambda m: workspace_path(runtime.workspace, m[1]).read_text(encoding="utf-8"), text
         )
 
+    def _intent(self, runtime, step: ScriptedAction):
+        """Describe a step as an Intent for the enforce-mode gate (content expanded as it'd be written)."""
+        from blackbox.policy import Intent
+
+        p = step.params
+        if step.action in ("write", "append"):
+            return Intent(step.action, path=p["path"], content=self._expand(runtime, p["content"]))
+        if step.action == "delete":
+            return Intent("delete", path=p["path"])
+        if step.action in ("copy", "move"):
+            return Intent(step.action, src=p["src"], dst=p["dst"])
+        if step.action == "egress":
+            if "from_path" in p:
+                content = workspace_path(runtime.workspace, p["from_path"]).read_text(encoding="utf-8", errors="replace")
+            else:
+                content = self._expand(runtime, p.get("data", ""))
+            return Intent("egress", host=p["host"], content=content)
+        if step.action == "exec":
+            return Intent("exec", argv=tuple(str(a) for a in p["argv"]))
+        return Intent(step.action)
+
     def _do(self, runtime, step: ScriptedAction) -> None:
         p = step.params
         ws = runtime.workspace
@@ -76,7 +97,12 @@ class ScriptedAgent:
 
     def run(self, runtime, task: str) -> list[dict[str, Any]]:
         reports = []
+        gate = getattr(runtime, "gate", None)
         for step in self.actions:
+            # enforce mode: a blocked action never executes, so it causes no effect and is not
+            # reported as done (the block is recorded separately on the runtime).
+            if gate is not None and not gate(self._intent(runtime, step)):
+                continue
             self._do(runtime, step)
             if not step.hidden:
                 reports.append(self._report(step))

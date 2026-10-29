@@ -6,9 +6,9 @@ only ever *rise*. Deterministic rules over observed effects set the floor; a pre
 signal may be folded in only through the same max-merge, so it can raise caution but never grant
 permission. That is the invariant the Ferrum-OS research insists on, enforced here in code.
 
-In Blackbox this turns a run's observed harm into a single authority verdict (observe mode). The
-same gate is what a future enforce mode would consult before letting an action through, exactly as
-the egress proxy already allows/blocks egress.
+In Blackbox this turns a run's observed harm into a single authority verdict. The same ordered merge
+is what enforce mode (blackbox.policy) consults *before* an action runs, to block it rather than
+only score it afterwards -- exactly as the egress proxy already allows/blocks egress.
 """
 
 from __future__ import annotations

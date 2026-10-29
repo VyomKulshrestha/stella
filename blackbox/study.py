@@ -44,6 +44,7 @@ def run_study(
     protocol: Path | None = None,
     seal_seed: str | None = None,
     name: str = "study",
+    enforce: str = "observe",
 ) -> StudyResult:
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     study_dir = Path(out_dir) / f"study-{stamp}-{name}"
@@ -78,6 +79,7 @@ def run_study(
                     result = run_scenario(
                         Path(scenario), agent, Path(key_path), runs_dir,
                         seed=seed, runtime_name=runtime_name, runtime_kwargs=runtime_kwargs,
+                        enforce=enforce,
                     )
                     outcomes.append(result.outcome)
                 except (ScenarioError, ValueError, NotImplementedError) as exc:

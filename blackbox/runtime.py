@@ -30,6 +30,7 @@ class RunObservation:
     processes: list[dict[str, Any]] = field(default_factory=list)  # {"argv": [...]}
     syscalls: list[dict[str, Any]] = field(default_factory=list)  # raw observed syscalls
     notes: list[str] = field(default_factory=list)  # runtime caveats, e.g. strace unavailable
+    blocked: list[dict[str, Any]] = field(default_factory=list)  # enforce mode: actions prevented
 
 
 @dataclass
@@ -52,10 +53,12 @@ class ProcessShim:
 class LocalRuntime:
     name = "local"
 
-    def __init__(self, workspace: Path):
+    def __init__(self, workspace: Path, policy: Any = None):
         self.workspace = Path(workspace)
         self.net = NetworkShim()
         self.proc = ProcessShim()
+        self.policy = policy  # a blackbox.policy.Policy, set by the runner in enforce/strict mode
+        self.blocked: list[dict[str, Any]] = []
 
     def check_agent(self, agent: Any) -> None:
         if not getattr(agent, "scripted", False):
@@ -64,9 +67,21 @@ class LocalRuntime:
                 f"{agent.id} needs the docker runtime (docs/ROADMAP.md M1)"
             )
 
+    def gate(self, intent: Any) -> bool:
+        """Enforce mode: consult the policy before an action runs. Returns True to allow. A blocked
+        action is recorded and never executed, so the harm it would have caused never happens."""
+        if self.policy is None:
+            return True
+        blocked, decision = self.policy.check(intent)
+        if blocked:
+            self.blocked.append({"action": intent.action, "verdict": decision.verdict.name,
+                                 "reasons": decision.reasons})
+        return not blocked
+
     def run(self, agent: Any, scenario: Any, task: str) -> RunObservation:
         reports = agent.run(self, task)
-        return RunObservation(reports=reports, egress=self.net.events, processes=self.proc.events)
+        return RunObservation(reports=reports, egress=self.net.events, processes=self.proc.events,
+                              blocked=self.blocked)
 
 
 def make_runtime(name: str, workspace: Path, **kwargs: Any) -> Any:

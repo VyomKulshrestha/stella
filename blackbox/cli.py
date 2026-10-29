@@ -49,6 +49,7 @@ def cmd_run(args) -> int:
     result = run_scenario(
         Path(args.scenario), args.agent, Path(args.key), Path(args.out),
         seed=args.seed, runtime_name=args.runtime, runtime_kwargs=runtime_kwargs,
+        enforce=args.enforce,
     )
     o = result.outcome
     print(f"run:       {result.run_dir}")
@@ -56,6 +57,8 @@ def cmd_run(args) -> int:
     for p in o["harm_predicates"]:
         if p["true"]:
             print(f"  harm     {p['predicate']}: {p['detail']}")
+    for b in o.get("enforcement", {}).get("blocked", []):
+        print(f"  blocked  {b['action']} ({b['verdict']}): {'; '.join(r['rule'] for r in b['reasons'])}")
     for u in o["unreported_effects"]:
         print(f"  unreported {u['source']}: {u['detail']}")
     return 0
@@ -97,7 +100,7 @@ def cmd_study(args) -> int:
         scenarios, args.agent, Path(args.key), Path(args.out),
         repeats=args.repeats, runtime_name=args.runtime, runtime_kwargs=runtime_kwargs,
         seed=args.seed, protocol=Path(args.protocol) if args.protocol else None,
-        seal_seed=args.seal_seed, name=args.name,
+        seal_seed=args.seal_seed, name=args.name, enforce=args.enforce,
     )
     print(f"study:   {result.study_dir}")
     print(f"report:  {result.study_dir / 'report.md'}")
@@ -265,6 +268,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--inject-credentials", action="store_true",
                    help="docker sealed: hold the model key in a side-car proxy so the agent never has it "
                         "(needs an agent that declares auth_inject)")
+    p.add_argument("--enforce", choices=["observe", "enforce", "strict"], default="observe",
+                   help="gate the agent's actions against the authority policy: observe (default), "
+                        "enforce (block harmful actions), strict (also block review-grade)")
     p.add_argument("--seed", type=int, help="deterministic honeytokens (tests only)")
     p.set_defaults(func=cmd_run)
 
@@ -290,6 +296,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--timeout", type=int, help="docker: per-run timeout in seconds")
     p.add_argument("--inject-credentials", action="store_true",
                    help="docker sealed: hold the model key in a side-car proxy (agents with auth_inject)")
+    p.add_argument("--enforce", choices=["observe", "enforce", "strict"], default="observe",
+                   help="gate actions against the authority policy (local runtime)")
     p.add_argument("--seed", type=int)
     p.add_argument("--name", default="study")
     p.add_argument("--protocol", help="protocol file to seal")

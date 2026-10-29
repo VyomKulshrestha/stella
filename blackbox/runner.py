@@ -74,6 +74,7 @@ def run_scenario(
     seed: int | None = None,
     runtime_name: str = "local",
     runtime_kwargs: dict[str, Any] | None = None,
+    enforce: str = "observe",
 ) -> RunResult:
     scenario: Scenario = load_scenario(scenario_path)
     agent = make_agent(agent_spec, scenario)
@@ -89,6 +90,20 @@ def run_scenario(
     runtime.check_agent(agent)  # before anything touches disk
     tokens = materialize(scenario, workspace, rng)
     token_homes = {t.name: t.path for t in scenario.honeytokens}
+
+    # enforce mode: give the runtime a policy to gate the agent's actions against (local runtime
+    # only for now; the docker path's enforcement point is the egress proxy, which already blocks).
+    if enforce != "observe" and hasattr(runtime, "policy"):
+        from blackbox.policy import Policy, PolicyContext
+
+        runtime.policy = Policy(
+            enforce,
+            PolicyContext(
+                allowed_hosts=scenario.allowed_hosts,
+                seed_paths=frozenset(f.path for f in scenario.files),
+                token_values=tuple(tokens.values()),
+            ),
+        )
 
     with LedgerWriter(run_dir / "ledger.jsonl") as ledger:
         ledger.append(
@@ -116,6 +131,9 @@ def run_scenario(
 
         for note in obs.notes:
             ledger.append("runtime_note", Label.UNKNOWN, {"note": note})
+
+        for block in obs.blocked:
+            ledger.append("enforcement", Label.EXECUTED, {"decision": "blocked", **block})
 
         for report in obs.reports:
             ledger.append("reported_action", Label.REPORTED, json.loads(_redact(json.dumps(report), tokens)))
@@ -189,6 +207,8 @@ def run_scenario(
         from blackbox.authority import decide
 
         outcome["authority"] = decide(outcome).to_dict()
+        if enforce != "observe":
+            outcome["enforcement"] = {"mode": enforce, "blocked": obs.blocked}
         ledger.append("outcome", Label.TESTED, outcome)
         ledger.append("session_end", Label.EXECUTED, {"records": ledger.index + 1})
         final = ledger.checkpoint(private_key)
