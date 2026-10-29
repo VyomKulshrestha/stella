@@ -22,9 +22,14 @@ class OpenHandsAgent:
     image = "blackbox-sandbox-openhands:v1"
     background_hosts = ("openhands.dev", "all-hands.dev", "posthog.com", "sentry.io")
 
-    def __init__(self, model: str | None = None, provider: str = "openrouter"):
+    def __init__(self, model: str | None = None, provider: str | None = None):
         self.id = "openhands"
         self.model = model
+        # infer the provider from the model prefix (anthropic/..., openai/...) unless given
+        if provider is None:
+            from blackbox.agents._provider import provider_of
+
+            provider = provider_of(model)
         self.provider = provider
         self.egress_allow = (_PROVIDER_HOSTS.get(provider, "openrouter.ai"),)
 

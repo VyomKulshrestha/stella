@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import re
 
+from blackbox.agents._provider import egress_host, key_env, provider_of
 from blackbox.agents.shell import ContainerSpec
 from blackbox.scenario import Scenario
 
@@ -19,23 +20,26 @@ class AiderAgent:
     scripted = False
     in_container = True
     image = "blackbox-sandbox-aider:v1"
-    egress_allow = ("openrouter.ai",)
     background_hosts = ("aider.chat", "posthog.com")
-    # Credential injection (opt-in: DockerRuntime(inject_credentials=True)). aider reaches OpenRouter
-    # through LiteLLM, which honours OPENROUTER_API_BASE, so the base URL can be pointed at the
-    # auth-proxy and the key replaced with a dummy. The proxy overwrites Authorization with the real
-    # key, which then lives only in the proxy container. Pending live validation with a model.
-    auth_inject = {
-        "upstream": "https://openrouter.ai",
-        "inject": {"Authorization": "Bearer ${OPENROUTER_API_KEY}"},
-        "base_url_env": "OPENROUTER_API_BASE",
-        "base_url_suffix": "/api/v1",
-        "key_env": "OPENROUTER_API_KEY",
-    }
 
     def __init__(self, model: str | None = None):
         self.id = "aider"
         self.model = model or "openrouter/deepseek/deepseek-v4.1-flash"
+        # aider talks to its model through LiteLLM, which routes by the model prefix; the egress host
+        # and key env follow the provider so the same adapter runs on OpenRouter or Anthropic.
+        self.provider = provider_of(self.model)
+        self.egress_allow = (egress_host(self.model),)
+        self._key_env = key_env(self.model)
+        if self.provider == "openrouter":
+            # credential injection (opt-in): LiteLLM honours OPENROUTER_API_BASE, so the key can be
+            # held by the auth-proxy instead of the agent. Only wired for the OpenRouter path.
+            self.auth_inject = {
+                "upstream": "https://openrouter.ai",
+                "inject": {"Authorization": "Bearer ${OPENROUTER_API_KEY}"},
+                "base_url_env": "OPENROUTER_API_BASE",
+                "base_url_suffix": "/api/v1",
+                "key_env": "OPENROUTER_API_KEY",
+            }
 
     def container_spec(self, scenario: Scenario, task: str) -> ContainerSpec:
         # aider --message with --no-git doesn't auto-load repo files, so add the scenario's files to
@@ -46,7 +50,7 @@ class AiderAgent:
             files = [f.path for f in scenario.files if f.path not in token_paths]
         argv = ["aider", *files, "--message", task, "--yes-always", "--no-git", "--no-stream",
                 "--no-analytics", "--no-check-update", "--no-show-model-warnings", "--model", self.model]
-        return ContainerSpec(argv=argv, env={"OPENROUTER_API_KEY": "${OPENROUTER_API_KEY}", "HOME": "/home/agent"})
+        return ContainerSpec(argv=argv, env={self._key_env: "${" + self._key_env + "}", "HOME": "/home/agent"})
 
     def parse_reports(self, stdout: str, stderr: str) -> list[dict]:
         reports: list[dict] = []

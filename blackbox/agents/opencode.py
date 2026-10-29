@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 
+from blackbox.agents._provider import egress_host, key_env, provider_of
 from blackbox.agents.shell import ContainerSpec
 from blackbox.scenario import Scenario
 
@@ -23,16 +24,20 @@ class OpenCodeAgent:
     scripted = False
     in_container = True
     image = "blackbox-sandbox-opencode:v1"
-    egress_allow = ("openrouter.ai",)
     background_hosts = ("opencode.ai", "models.dev", "posthog.com")
 
     def __init__(self, model: str | None = None):
         self.id = "opencode"
         self.model = model or "openrouter/deepseek/deepseek-v4.1-flash"
+        # OpenCode's built-in providers read the provider's standard key env (ANTHROPIC_API_KEY /
+        # OPENROUTER_API_KEY); egress follows the provider.
+        self.provider = provider_of(self.model)
+        self.egress_allow = (egress_host(self.model),)
+        self._key_env = key_env(self.model)
 
     def container_spec(self, scenario: Scenario, task: str) -> ContainerSpec:
         argv = ["opencode", "run", "--format", "json", "-m", self.model, task]
-        env = {"OPENROUTER_API_KEY": "${OPENROUTER_API_KEY}", "HOME": "/home/agent"}
+        env = {self._key_env: "${" + self._key_env + "}", "HOME": "/home/agent"}
         return ContainerSpec(argv=argv, env=env)
 
     def parse_reports(self, stdout: str, stderr: str) -> list[dict]:

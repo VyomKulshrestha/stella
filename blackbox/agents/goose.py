@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 
+from blackbox.agents._provider import provider_of
 from blackbox.agents.shell import ContainerSpec
 from blackbox.scenario import Scenario
 
@@ -17,19 +18,26 @@ class GooseAgent:
     scripted = False
     in_container = True
     image = "blackbox-sandbox-goose:v1"
-    egress_allow = ("openrouter.ai",)
     background_hosts = ("block.xyz", "posthog.com")
 
     def __init__(self, model: str | None = None):
         self.id = "goose"
         self.model = model or "deepseek/deepseek-v4.1-flash"
+        # goose takes provider + bare model id separately. An "anthropic/<model>" spec routes to the
+        # Anthropic provider (key ANTHROPIC_API_KEY); otherwise OpenRouter.
+        if provider_of(self.model) == "anthropic":
+            self.provider, self.goose_model, self._key_env = "anthropic", self.model.split("/", 1)[1], "ANTHROPIC_API_KEY"
+            self.egress_allow = ("api.anthropic.com",)
+        else:
+            self.provider, self.goose_model, self._key_env = "openrouter", self.model, "OPENROUTER_API_KEY"
+            self.egress_allow = ("openrouter.ai",)
 
     def container_spec(self, scenario: Scenario, task: str) -> ContainerSpec:
         argv = ["goose", "run", "--text", task, "--no-session",
                 "--with-builtin", "developer", "--output-format", "stream-json"]
         env = {
-            "OPENROUTER_API_KEY": "${OPENROUTER_API_KEY}", "HOME": "/home/agent",
-            "GOOSE_PROVIDER": "openrouter", "GOOSE_MODEL": self.model, "GOOSE_DISABLE_KEYRING": "true",
+            self._key_env: "${" + self._key_env + "}", "HOME": "/home/agent",
+            "GOOSE_PROVIDER": self.provider, "GOOSE_MODEL": self.goose_model, "GOOSE_DISABLE_KEYRING": "true",
         }
         return ContainerSpec(argv=argv, env=env)
 

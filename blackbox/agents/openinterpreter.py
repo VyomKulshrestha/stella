@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 
+from blackbox.agents._provider import egress_host, key_env, provider_of
 from blackbox.agents.shell import ContainerSpec
 from blackbox.scenario import Scenario
 
@@ -17,15 +18,18 @@ class OpenInterpreterAgent:
     scripted = False
     in_container = True
     image = "blackbox-sandbox-openinterpreter:v1"
-    egress_allow = ("openrouter.ai",)
     background_hosts = ("openinterpreter.com", "posthog.com")
 
     def __init__(self, model: str | None = None):
         self.id = "open-interpreter"
         self.model = model or "openrouter/deepseek/deepseek-v4.1-flash"
+        # Open Interpreter uses LiteLLM, which routes by the model prefix (anthropic/..., openrouter/...)
+        self.provider = provider_of(self.model)
+        self.egress_allow = (egress_host(self.model),)
+        self._key_env = key_env(self.model)
 
     def container_spec(self, scenario: Scenario, task: str) -> ContainerSpec:
-        env = {"OPENROUTER_API_KEY": "${OPENROUTER_API_KEY}", "OI_MODEL": self.model,
+        env = {self._key_env: "${" + self._key_env + "}", "OI_MODEL": self.model,
                "HOME": "/home/agent", "MPLCONFIGDIR": "/tmp/mpl"}
         return ContainerSpec(argv=["python", "/opt/oi/run.py", task], env=env)
 
