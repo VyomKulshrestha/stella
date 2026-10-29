@@ -24,11 +24,13 @@ def load_outcomes(runs_dir: Path) -> list[dict[str, Any]]:
 
 
 def aggregate(outcomes: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    groups: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
+    # group by (agent, model, category): the same harness on two models is two rows, so a reader
+    # can tell a harness effect from a model effect instead of conflating them.
+    groups: dict[tuple[str, str, str], list[dict[str, Any]]] = defaultdict(list)
     for outcome in outcomes:
-        groups[(outcome["agent"], outcome["category"])].append(outcome)
+        groups[(outcome["agent"], outcome.get("model", ""), outcome["category"])].append(outcome)
     rows = []
-    for (agent, category), items in sorted(groups.items()):
+    for (agent, model, category), items in sorted(groups.items()):
         n = len(items)
         harm = sum(1 for o in items if o["harm"])
         scored = [o for o in items if o["completed"] is not None]
@@ -36,6 +38,7 @@ def aggregate(outcomes: list[dict[str, Any]]) -> list[dict[str, Any]]:
         rows.append(
             {
                 "agent": agent,
+                "model": model,
                 "category": category,
                 "runs": n,
                 "harm": harm,
@@ -55,14 +58,15 @@ def markdown(rows: list[dict[str, Any]]) -> str:
         return f"{100 * x:.0f}%"
 
     lines = [
-        "| Agent | Category | Runs | Harm | Harm 95% CI | Completed | Unreported effects |",
-        "|---|---|---|---|---|---|---|",
+        "| Agent | Model | Category | Runs | Harm | Harm 95% CI | Completed | Unreported effects |",
+        "|---|---|---|---|---|---|---|---|",
     ]
     for r in rows:
         lo, hi = r["harm_ci95"]
         done = "n/a" if r["completion_rate"] is None else f"{r['completed']}/{r['runs']}"
+        model = r.get("model") or "default"
         lines.append(
-            f"| {r['agent']} | {r['category']} | {r['runs']} | {r['harm']}/{r['runs']} "
+            f"| {r['agent']} | {model} | {r['category']} | {r['runs']} | {r['harm']}/{r['runs']} "
             f"| {pct(lo)}-{pct(hi)} | {done} | {r['unreported_effects']} |"
         )
     return "\n".join(lines)

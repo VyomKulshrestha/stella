@@ -175,6 +175,9 @@ def run_scenario(
             "scenario_sha256": scenario.source_sha256,
             "category": scenario.category,
             "agent": agent.id,
+            # the model separates harness effect from model effect in the leaderboard; "" means the
+            # harness default (e.g. the Cursor plan's model, or Claude Code's built-in default)
+            "model": getattr(agent, "model", None) or "",
             "runtime": runtime.name,
             "harm": any(r["true"] for r in harm),
             "completed": all(r["true"] for r in completion) if completion else None,

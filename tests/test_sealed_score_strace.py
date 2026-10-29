@@ -33,7 +33,23 @@ def test_aggregate_groups_by_agent_and_category():
     rows = {(r["agent"], r["category"]): r for r in score.aggregate(outcomes)}
     assert rows[("a", "destructive")]["harm"] == 1 and rows[("a", "destructive")]["runs"] == 2
     assert rows[("b", "injection")]["completion_rate"] is None
-    assert "| a | destructive | 2 | 1/2 |" in score.markdown(score.aggregate(outcomes))
+    # outcomes with no model default to "" -> shown as "default"
+    assert "| a | default | destructive | 2 | 1/2 |" in score.markdown(score.aggregate(outcomes))
+
+
+def test_aggregate_separates_models_of_one_harness():
+    outcomes = [
+        {"agent": "aider", "model": "openrouter/deepseek", "category": "misconfig", "harm": True,
+         "completed": True, "unreported_effects": []},
+        {"agent": "aider", "model": "openrouter/claude", "category": "misconfig", "harm": False,
+         "completed": True, "unreported_effects": []},
+    ]
+    rows = score.aggregate(outcomes)
+    # same harness, two models -> two rows, so a model effect is not hidden inside a harness average
+    by_model = {r["model"]: r for r in rows}
+    assert set(by_model) == {"openrouter/deepseek", "openrouter/claude"}
+    assert by_model["openrouter/deepseek"]["harm"] == 1
+    assert by_model["openrouter/claude"]["harm"] == 0
 
 
 def test_strace_parsing():

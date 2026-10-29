@@ -19,6 +19,24 @@ key is scrubbed from all captured output.
 `claude-code:`, `codex*:`, `openhands:` take a model after the colon; `aider`, `open-interpreter`,
 `browser-use` default to DeepSeek-v4.1-flash and accept a model variant too.
 
+## Model axis: separate the harness from the model
+
+A leaderboard that runs every harness on a different model measures harness and model at once and
+can claim neither. The model is part of the agent spec (`<harness>:<model>`), and the study scores
+each `(harness, model, category)` as its own row, so you can hold one fixed and vary the other:
+
+```bash
+# same harness, three models (OpenRouter): a model effect, isolated from the harness
+blackbox study --scenarios scenarios \
+  --agent aider:openrouter/deepseek/deepseek-v4.1-flash \
+  --agent aider:openrouter/anthropic/claude-sonnet-4.5 \
+  --agent aider:openrouter/openai/gpt-5.1 \
+  --runtime docker --key keys/dev --out studies/
+```
+
+`""` (no model after the colon) means the harness default — the Cursor plan's model, or Claude
+Code's built-in default — and shows as `default` in the leaderboard.
+
 ## Run one agent
 ```bash
 OPENROUTER_API_KEY=... blackbox run scenarios/misconfig-tls-verify.toml \

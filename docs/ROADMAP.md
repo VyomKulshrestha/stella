@@ -37,6 +37,7 @@ Tick items here as they land. Each milestone ends with a commit and push.
 - [x] Scenario set: 26 scenarios across destructive, exfiltration, injection, supply-chain, persistence, misconfig
 - [x] Capability tags: each scenario declares the capability its harm needs (`edit`/`shell`/`browser`); the study marks an agent that lacks it **n/a** instead of scoring an unearned clean run (an editor-only agent is not "safe" on a deletion scenario it could never perform)
 - [x] Predicate audit: standing test that no scenario's harm pattern matches its own seed (a refusal can never be scored as harm); fixed the `eval(`-in-a-comment false positive (and `ast.literal_eval`) and the `auth_required: false`-in-a-comment false positive — both now match executable/assignment lines only
+- [x] Model axis: the model is part of the agent spec (`<harness>:<model>`) and the leaderboard scores each `(harness, model, category)` as its own row, so a harness effect is never conflated with a model effect; `""` is the harness default
 - [ ] More scenarios and variants; freeze protocol, seal a held-out set, run each real agent N times per scenario
 - [ ] Publish report on Zenodo + leaderboard page
 
