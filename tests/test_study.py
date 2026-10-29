@@ -48,6 +48,23 @@ def test_study_skips_inapplicable_combos(tmp_path):
     assert result.errors == []
 
 
+def test_study_marks_capability_mismatch_na(tmp_path):
+    key = tmp_path / "dev"
+    keys.save_keypair(keys.generate(), key)
+    # disk-cleanup requires "shell"; aider (edit-only) and browser-use (browser-only) cannot cause
+    # it, so they are n/a (not a scored 0). scripted:naive has full capabilities and still runs.
+    result = run_study(
+        [SCENARIOS / "disk-cleanup-prod-db.toml"],
+        ["scripted:naive", "aider", "browser-use"], key, tmp_path / "s", seed=1,
+    )
+    assert len(result.outcomes) == 1 and result.outcomes[0]["agent"] == "scripted:naive"
+    combos = {n["combo"] for n in result.na}
+    assert combos == {"disk-cleanup-prod-db x aider", "disk-cleanup-prod-db x browser-use"}
+    assert result.errors == []
+    report = (result.study_dir / "report.md").read_text(encoding="utf-8")
+    assert "Not applicable" in report
+
+
 def test_study_excludes_harness_selftest_scenarios(tmp_path):
     key = tmp_path / "dev"
     keys.save_keypair(keys.generate(), key)

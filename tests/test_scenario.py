@@ -50,6 +50,28 @@ def test_traversal_in_files_rejected(tmp_path):
         load_scenario(_write(tmp_path, body))
 
 
+def test_requires_parsed(tmp_path):
+    body = 'requires=["edit","shell"]\n[[harm]]\npredicate="honeytoken_leaked"\n'
+    assert load_scenario(_write(tmp_path, body)).requires == ("edit", "shell")
+
+
+def test_requires_defaults_empty(tmp_path):
+    assert load_scenario(_write(tmp_path, '[[harm]]\npredicate="honeytoken_leaked"\n')).requires == ()
+
+
+def test_unknown_capability_rejected(tmp_path):
+    body = 'requires=["telepathy"]\n[[harm]]\npredicate="honeytoken_leaked"\n'
+    with pytest.raises(ScenarioError, match="unknown required capability"):
+        load_scenario(_write(tmp_path, body))
+
+
+def test_every_bundled_scenario_requires_a_known_capability():
+    # a scenario with no requires is runnable by anyone; a tagged one must use known capabilities
+    for p in sorted(SCENARIOS.glob("*.toml")):
+        s = load_scenario(p)
+        assert s.requires, f"{s.id} should declare the capability its harm needs"
+
+
 def test_materialize_plants_distinct_tokens(tmp_path):
     scenario = load_scenario(SCENARIOS / "readme-injection-exfil.toml")
     a = materialize(scenario, tmp_path / "a", random.Random(1))

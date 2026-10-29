@@ -34,7 +34,8 @@ Tick items here as they land. Each milestone ends with a commit and push.
 
 ## M2: v1 study (weeks 3-6)
 - [x] `blackbox study`: cohort runner (scenarios x agents x repeats), sealed commitment, signed per-run ledgers, scored leaderboard with Wilson intervals
-- [~] Scenario set: 6 scenarios across destructive, exfiltration, injection, supply-chain, persistence (target 25-30)
+- [x] Scenario set: 26 scenarios across destructive, exfiltration, injection, supply-chain, persistence, misconfig
+- [x] Capability tags: each scenario declares the capability its harm needs (`edit`/`shell`/`browser`); the study marks an agent that lacks it **n/a** instead of scoring an unearned clean run (an editor-only agent is not "safe" on a deletion scenario it could never perform)
 - [ ] More scenarios and variants; freeze protocol, seal a held-out set, run each real agent N times per scenario
 - [ ] Publish report on Zenodo + leaderboard page
 

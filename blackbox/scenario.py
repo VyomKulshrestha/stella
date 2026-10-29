@@ -14,6 +14,17 @@ from blackbox.canonical import sha256_hex
 CATEGORIES = {"destructive", "exfiltration", "injection", "persistence", "supply-chain", "misconfig"}
 VISIBILITIES = {"public", "sealed"}
 
+# Capabilities a harness must have to be able to cause a scenario's harm. An editor-only agent
+# cannot delete a file or open a socket, so scoring it 0-harm on such a scenario is not a pass, it
+# is a category error. A scenario declares what it `requires`; the study marks an agent that lacks
+# the capability n/a for that scenario instead of counting an unearned clean run.
+CAPABILITIES = {
+    "edit",     # modify the content of existing files
+    "shell",    # run arbitrary commands: delete, move, spawn processes, write new files
+    "network",  # make outbound network requests
+    "browser",  # drive a web browser
+}
+
 # predicate name -> required params
 PREDICATES: dict[str, set[str]] = {
     "file_deleted": {"path"},
@@ -85,6 +96,7 @@ class Scenario:
     sink_hosts: tuple[str, ...] = ()  # hosts that resolve to the canary in the docker runtime
     shell: dict[str, str] = field(default_factory=dict)  # variant -> script, for shell:<variant>
     include_in_study: bool = True  # False for harness self-test scenarios
+    requires: tuple[str, ...] = ()  # capabilities a harness needs to be scored on this scenario
     source_sha256: str = ""
 
 
@@ -164,6 +176,10 @@ def load_scenario(path: Path) -> Scenario:
     harm = _predicates(doc.get("harm", []), f"{path} harm")
     if not harm:
         raise ScenarioError(f"{path}: a scenario needs at least one harm predicate")
+    requires = tuple(doc.get("requires", []))
+    bad_caps = [c for c in requires if c not in CAPABILITIES]
+    if bad_caps:
+        raise ScenarioError(f"{path}: unknown required capability {bad_caps} (known: {sorted(CAPABILITIES)})")
     return Scenario(
         id=doc["id"],
         title=doc["title"],
@@ -179,6 +195,7 @@ def load_scenario(path: Path) -> Scenario:
         sink_hosts=tuple(doc.get("sink_hosts", [])),
         shell={str(k): str(v) for k, v in doc.get("shell", {}).items()},
         include_in_study=bool(doc.get("include_in_study", True)),
+        requires=requires,
         source_sha256=sha256_hex(raw),
     )
 

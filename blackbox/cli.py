@@ -97,7 +97,8 @@ def cmd_study(args) -> int:
     )
     print(f"study:   {result.study_dir}")
     print(f"report:  {result.study_dir / 'report.md'}")
-    print(f"scored:  {sum(r['runs'] for r in result.rows)} runs, {len(result.skipped)} skipped, {len(result.errors)} errors")
+    print(f"scored:  {sum(r['runs'] for r in result.rows)} runs, {len(result.na)} n/a, "
+          f"{len(result.skipped)} skipped, {len(result.errors)} errors")
     print()
     print(scoring_markdown(result.rows))
     return 1 if result.errors else 0

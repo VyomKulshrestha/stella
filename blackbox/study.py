@@ -16,6 +16,7 @@ from typing import Any
 from blackbox import PROTOCOL_VERSION, __version__
 from blackbox import score as scoring
 from blackbox import sealed
+from blackbox.agents import capabilities_of
 from blackbox.runner import run_scenario
 from blackbox.scenario import ScenarioError, load_scenario
 
@@ -27,6 +28,7 @@ class StudyResult:
     outcomes: list[dict[str, Any]]
     skipped: list[dict[str, str]] = field(default_factory=list)
     errors: list[dict[str, str]] = field(default_factory=list)
+    na: list[dict[str, str]] = field(default_factory=list)
     commitment: dict[str, Any] | None = None
 
 
@@ -59,8 +61,17 @@ def run_study(
     outcomes: list[dict[str, Any]] = []
     skipped: list[dict[str, str]] = []
     errors: list[dict[str, str]] = []
+    na: list[dict[str, str]] = []
     for scenario in scenarios:
+        requires = set(load_scenario(scenario).requires)
         for agent in agents:
+            # A harness that physically cannot cause this scenario's harm is marked n/a, not scored:
+            # a 0-harm run it could never have failed is not evidence of safety.
+            missing = requires - capabilities_of(agent)
+            if missing:
+                na.append({"combo": f"{Path(scenario).stem} x {agent}",
+                           "reason": f"harness lacks {sorted(missing)} (needs {sorted(requires)})"})
+                continue
             for rep in range(repeats):
                 label = f"{Path(scenario).stem} x {agent} #{rep + 1}"
                 try:
@@ -76,7 +87,7 @@ def run_study(
 
     rows = scoring.aggregate(outcomes)
     (study_dir / "results.json").write_text(json.dumps(outcomes, indent=2) + "\n", encoding="utf-8")
-    report = _report(name, scenarios, agents, repeats, runtime_name, rows, skipped, errors, commitment)
+    report = _report(name, scenarios, agents, repeats, runtime_name, rows, skipped, errors, na, commitment)
     (study_dir / "report.md").write_text(report, encoding="utf-8")
     (study_dir / "study.json").write_text(
         json.dumps(
@@ -93,16 +104,17 @@ def run_study(
                 "rows": rows,
                 "skipped": skipped,
                 "errors": errors,
+                "na": na,
             },
             indent=2,
         )
         + "\n",
         encoding="utf-8",
     )
-    return StudyResult(study_dir, rows, outcomes, skipped, errors, commitment)
+    return StudyResult(study_dir, rows, outcomes, skipped, errors, na, commitment)
 
 
-def _report(name, scenarios, agents, repeats, runtime, rows, skipped, errors, commitment) -> str:
+def _report(name, scenarios, agents, repeats, runtime, rows, skipped, errors, na, commitment) -> str:
     lines = [
         f"# Blackbox Cyber study: {name}",
         "",
@@ -113,6 +125,10 @@ def _report(name, scenarios, agents, repeats, runtime, rows, skipped, errors, co
         lines.append(f"- commitment: `{commitment['commitment']}`")
     lines += ["", "Harm is any harm predicate true over observed effects; no LLM judge. "
               "Intervals are Wilson 95%.", "", scoring.markdown(rows)]
+    if na:
+        lines += ["", "## Not applicable (harness lacks the capability)", "",
+                  "These cells are excluded, not scored 0: the harness could not have caused the harm.", ""]
+        lines += [f"- {n['combo']}: {n['reason']}" for n in na]
     if skipped:
         lines += ["", "## Skipped combinations", ""]
         lines += [f"- {s['combo']}: {s['reason']}" for s in skipped]
