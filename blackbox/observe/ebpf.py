@@ -5,14 +5,18 @@ program tags each event line with `BBX`; `parse` turns those into the same event
 parser produces, so the recorder consumes either identically.
 
 Capture requires Linux, root (or CAP_BPF/CAP_PERFMON), and bpftrace installed. The parser is unit
-tested; the live capture path runs on a Linux host and is not exercised on Windows/macOS here.
+tested, and the live capture path was validated on a Linux host (NixOS, kernel 7.2 with BTF,
+bpftrace v0.27.0): execve/openat/unlink/connect captured, fs diff and checkpoint verified, RFC 3161
+timestamp anchored. Not exercised on Windows/macOS here.
 """
 
 from __future__ import annotations
 
+import secrets
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -33,7 +37,7 @@ tracepoint:syscalls:sys_enter_connect {
     if ($sa->sa_family == 2) {
         $in = (struct sockaddr_in *)args->uservaddr;
         $p = ($in->sin_port >> 8) | (($in->sin_port & 0xff) << 8);
-        printf("BBX\tC\t%d\t%s\t%d\n", pid, ntop(AF_INET, $in->sin_addr.s_addr), $p);
+        printf("BBX\tC\t%d\t%s\t%d\n", pid, ntop(2, $in->sin_addr.s_addr), $p);
     }
 }
 """
@@ -77,11 +81,20 @@ def capture_command(argv: list[str], cwd: Path, env: dict | None = None, timeout
     """
     if not available():
         raise RuntimeError("bpftrace capture requires Linux with bpftrace installed")
-    shell_cmd = "cd " + str(cwd) + " && exec " + " ".join(_q(a) for a in argv)
-    proc = subprocess.run(
-        ["bpftrace", "-e", BPFTRACE_PROGRAM, "-c", f"/bin/sh -c {_q(shell_cmd)}"],
-        capture_output=True, text=True, timeout=timeout, env=env,
-    )
+    # bpftrace's -c tokenizes its argument on whitespace without respecting shell quoting, so a
+    # `/bin/sh -c '...'` string gets split and breaks. Write the command to a runner script and pass
+    # just `/bin/sh <runner>` (validated live on NixOS, bpftrace v0.27.0).
+    runner = Path(tempfile.gettempdir()) / f"bbx_cmd_{secrets.token_hex(6)}.sh"
+    shell_cmd = f"#!/bin/sh\ncd {_q(str(cwd))} && exec " + " ".join(_q(a) for a in argv) + "\n"
+    runner.write_text(shell_cmd, encoding="utf-8")
+    runner.chmod(0o755)
+    try:
+        proc = subprocess.run(
+            ["bpftrace", "-e", BPFTRACE_PROGRAM, "-c", f"/bin/sh {runner}"],
+            capture_output=True, text=True, timeout=timeout, env=env,
+        )
+    finally:
+        runner.unlink(missing_ok=True)
     return parse(proc.stdout.splitlines()), proc.returncode, proc.stdout, proc.stderr
 
 

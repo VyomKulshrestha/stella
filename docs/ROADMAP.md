@@ -53,7 +53,8 @@ Tick items here as they land. Each milestone ends with a commit and push.
 - [x] Signer packaged as a systemd user service (`blackbox signer-serve`, unit file, deployment guide)
 - [x] Linux eBPF capture via bpftrace (`--capture ebpf`): bpftrace program + parser (parser unit-tested; live capture runs on a Linux host with root, not exercised here)
 - [x] Anchor the RFC 3161 chain to a system/trusted root store: `verify_token` loads the certifi/system roots (or caller-supplied ones) and reports `anchored_to_root` / `trusted` (ok + anchored). Anchors even when the embedded chain ends in a cross-signed intermediate; an unrelated root does not anchor. `verify-timestamp` prints the trust status.
-- [ ] eBPF connect-payload capture; live run of the eBPF path on Linux (parser unit-tested; needs a Linux host with root — not runnable on this Windows box)
+- [x] Live run of the eBPF path on Linux: validated on NixOS (kernel 7.2 with BTF, bpftrace v0.27.0) — execve/openat/unlink/connect captured, deterministic fs diff, process tree, Ed25519 checkpoint verified, RFC 3161 timestamp anchored to DigiCert Trusted Root G4. Two live-only bugs fixed: `ntop(AF_INET,…)` → `ntop(2,…)` (bpftrace has no `AF_INET` symbol), and `bpftrace -c` whitespace-tokenizing a quoted `sh -c` string → now writes a runner script and passes `/bin/sh <runner>`.
+- [ ] eBPF connect-*payload* capture (addr+port are captured; the TLS payload is not, by design)
 - [ ] Open-source release + launch ("Aileron logs what your agent says it did; this logs what your machine saw it do")
 
 ## Later

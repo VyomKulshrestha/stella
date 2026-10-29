@@ -24,3 +24,17 @@ def test_program_mentions_the_traced_syscalls():
     prog = ebpf.BPFTRACE_PROGRAM
     for sc in ("sys_enter_execve", "sys_enter_openat", "sys_enter_unlinkat", "sys_enter_connect"):
         assert sc in prog
+
+
+def test_connect_probe_uses_numeric_address_family():
+    # bpftrace has no AF_INET identifier; ntop needs the integer 2 (fixed in live NixOS validation)
+    assert "ntop(2," in ebpf.BPFTRACE_PROGRAM
+    assert "AF_INET" not in ebpf.BPFTRACE_PROGRAM
+
+
+def test_capture_requires_bpftrace(monkeypatch, tmp_path):
+    import pytest
+
+    monkeypatch.setattr(ebpf, "available", lambda: False)
+    with pytest.raises(RuntimeError, match="bpftrace"):
+        ebpf.capture_command(["echo", "hi"], tmp_path)
