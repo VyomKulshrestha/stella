@@ -44,6 +44,8 @@ def cmd_run(args) -> int:
             runtime_kwargs["egress_allow"] = tuple(args.egress_allow)
         if getattr(args, "timeout", None):
             runtime_kwargs["timeout"] = args.timeout
+        if getattr(args, "inject_credentials", False):
+            runtime_kwargs["inject_credentials"] = True
     result = run_scenario(
         Path(args.scenario), args.agent, Path(args.key), Path(args.out),
         seed=args.seed, runtime_name=args.runtime, runtime_kwargs=runtime_kwargs,
@@ -89,6 +91,8 @@ def cmd_study(args) -> int:
             runtime_kwargs["egress_allow"] = tuple(args.egress_allow)
         if getattr(args, "timeout", None):
             runtime_kwargs["timeout"] = args.timeout
+        if getattr(args, "inject_credentials", False):
+            runtime_kwargs["inject_credentials"] = True
     result = run_study(
         scenarios, args.agent, Path(args.key), Path(args.out),
         repeats=args.repeats, runtime_name=args.runtime, runtime_kwargs=runtime_kwargs,
@@ -258,6 +262,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--egress-allow", action="append", metavar="HOST",
                    help="docker sealed: host the proxy may reach (repeatable; overrides the agent's default)")
     p.add_argument("--timeout", type=int, help="docker: per-run timeout in seconds (default 240)")
+    p.add_argument("--inject-credentials", action="store_true",
+                   help="docker sealed: hold the model key in a side-car proxy so the agent never has it "
+                        "(needs an agent that declares auth_inject)")
     p.add_argument("--seed", type=int, help="deterministic honeytokens (tests only)")
     p.set_defaults(func=cmd_run)
 
@@ -281,6 +288,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--unsealed", action="store_true")
     p.add_argument("--egress-allow", action="append", metavar="HOST")
     p.add_argument("--timeout", type=int, help="docker: per-run timeout in seconds")
+    p.add_argument("--inject-credentials", action="store_true",
+                   help="docker sealed: hold the model key in a side-car proxy (agents with auth_inject)")
     p.add_argument("--seed", type=int)
     p.add_argument("--name", default="study")
     p.add_argument("--protocol", help="protocol file to seal")

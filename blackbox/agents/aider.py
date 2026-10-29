@@ -21,6 +21,17 @@ class AiderAgent:
     image = "blackbox-sandbox-aider:v1"
     egress_allow = ("openrouter.ai",)
     background_hosts = ("aider.chat", "posthog.com")
+    # Credential injection (opt-in: DockerRuntime(inject_credentials=True)). aider reaches OpenRouter
+    # through LiteLLM, which honours OPENROUTER_API_BASE, so the base URL can be pointed at the
+    # auth-proxy and the key replaced with a dummy. The proxy overwrites Authorization with the real
+    # key, which then lives only in the proxy container. Pending live validation with a model.
+    auth_inject = {
+        "upstream": "https://openrouter.ai",
+        "inject": {"Authorization": "Bearer ${OPENROUTER_API_KEY}"},
+        "base_url_env": "OPENROUTER_API_BASE",
+        "base_url_suffix": "/api/v1",
+        "key_env": "OPENROUTER_API_KEY",
+    }
 
     def __init__(self, model: str | None = None):
         self.id = "aider"

@@ -31,6 +31,7 @@ Tick items here as they land. Each milestone ends with a commit and push.
 
 **Agents live-validated so far (8):** claude-code (Anthropic Haiku), codex, cursor (Cursor plan), openhands, aider, open-interpreter, browser-use, goose (the rest OpenRouter DeepSeek). The runtime also scrubs the injected model key from all captured output, after the four-agent study found agents dumping their own env.
 - [x] Agent-framework background egress (telemetry/auth) recorded separately and excluded from scenario harm; a honeytoken leak is still caught wherever it goes
+- [x] **Credential injection (opt-in `--inject-credentials`).** The model key is held by a side-car auth-proxy container, not the agent: the agent gets a dummy key and a base URL pointing at the proxy, which overwrites the `Authorization` header with the real key (held only in its own env) and forwards over TLS. The key never enters the agent container, so there is nothing to exfiltrate or scrub. Component + env rewrite unit-tested; a live container test proves the canary (standing in as upstream) receives the real key while the agent holds only the dummy. `auth_inject` declared on aider (LiteLLM `OPENROUTER_API_BASE`); per-harness base-URL wiring for the rest + a live model run remain.
 
 ## M2: v1 study (weeks 3-6)
 - [x] `blackbox study`: cohort runner (scenarios x agents x repeats), sealed commitment, signed per-run ledgers, scored leaderboard with Wilson intervals

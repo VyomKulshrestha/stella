@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import secrets
 import shutil
 import subprocess
@@ -47,6 +48,24 @@ IMAGE_DOCKERFILES = {
 
 class DockerError(RuntimeError):
     pass
+
+
+_ENV_REF = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
+_DUMMY_KEY = "sk-blackbox-proxy-holds-the-real-key"
+
+
+def injection_agent_env(auth_inject: dict, proxy_url: str) -> dict[str, str]:
+    """Agent-side env for credential injection: point the harness's model base URL at the proxy and
+    replace its key with a dummy. Pure, so the rewrite is unit-tested without docker or a model.
+
+    `auth_inject` keys: base_url_env, key_env, optional base_url_suffix (path appended to the proxy
+    URL) and dummy.
+    """
+    base = proxy_url.rstrip("/") + auth_inject.get("base_url_suffix", "")
+    return {
+        auth_inject["base_url_env"]: base,
+        auth_inject["key_env"]: auth_inject.get("dummy", _DUMMY_KEY),
+    }
 
 
 def _docker(args: list[str], timeout: int = 120, check: bool = True) -> subprocess.CompletedProcess:
@@ -108,6 +127,7 @@ class DockerRuntime:
         keep: bool = False,
         sealed: bool = True,
         egress_allow: tuple[str, ...] | None = None,
+        inject_credentials: bool = False,
     ):
         self.workspace = Path(workspace).resolve()
         self.run_dir = self.workspace.parent
@@ -118,6 +138,11 @@ class DockerRuntime:
         self.keep = keep
         self.sealed = sealed
         self.egress_allow = egress_allow  # None -> use the agent's own allowlist
+        # When True and the agent declares `auth_inject`, the real model key is put in a side-car
+        # proxy container instead of the agent's: the agent gets a dummy key and a base URL pointing
+        # at the proxy, which injects the real Authorization header. The key never enters the agent
+        # container, so there is nothing to exfiltrate and nothing to scrub.
+        self.inject_credentials = inject_credentials
         self.suffix = secrets.token_hex(4)
         self._secrets: dict[str, str] = {}
 
@@ -178,7 +203,11 @@ class DockerRuntime:
         agent_name = f"bbx-agent-{self.suffix}"
         proxy_dir = self.run_dir / "proxy"
 
-        use_proxy = self.sealed and bool(allow)
+        inject_spec = getattr(agent, "auth_inject", None) if self.inject_credentials else None
+        if inject_spec and not self.sealed:
+            notes.append("credential injection needs a sealed network; ignored under --unsealed")
+            inject_spec = None
+        use_proxy = self.sealed and bool(allow) and not inject_spec
         if not self.sealed and allow:
             notes.append("egress_allow ignored: --unsealed gives the agent direct, unfiltered internet")
         if not self.sealed:
@@ -193,6 +222,17 @@ class DockerRuntime:
             canary_ip = self._start_canary(canary, network, canary_dir, scenario.sink_hosts)
             cleanup.insert(0, ["rm", "-f", canary])
             proxy_env: dict[str, str] = {}
+            if inject_spec:
+                proxy_dir.mkdir(parents=True, exist_ok=True)
+                _docker(["network", "create", egress_net])
+                cleanup.append(["network", "rm", egress_net])
+                proxy_ip = self._start_auth_proxy(proxy, network, egress_net, proxy_dir, inject_spec)
+                cleanup.insert(0, ["rm", "-f", proxy])
+                proxy_env = injection_agent_env(inject_spec, f"http://{proxy_ip}:9000")
+                notes.append(
+                    "credential injection: the real model key is held only by the auth-proxy "
+                    "container; the agent got a dummy key and a base URL pointing at the proxy"
+                )
             if use_proxy:
                 proxy_dir.mkdir(parents=True, exist_ok=True)
                 _docker(["network", "create", egress_net])
@@ -218,6 +258,8 @@ class DockerRuntime:
                 blocked, allowed = self._read_proxy(proxy_dir)
                 egress += blocked  # real exfil attempts that never left; counted by predicates
                 syscalls += allowed  # allowed model-API connects, for ledger transparency
+            if inject_spec:
+                syscalls += self._read_auth_proxy(proxy_dir)  # forwarded model calls, for transparency
             # never persist the model API key we injected: if the agent dumped it (e.g. ran `env`)
             # record the fact, then scrub the value from everything we write. Detection is
             # whitespace-tolerant so a key wrapped across lines by a TUI is still flagged.
@@ -292,6 +334,56 @@ class DockerRuntime:
         if not ip:
             raise DockerError("could not determine proxy IP on the sealed network")
         return ip
+
+    def _start_auth_proxy(self, name: str, sealed_net: str, egress_net: str, proxy_dir: Path, spec: dict) -> str:
+        """Credential-injecting reverse proxy. The real key goes into *this* container's env (the
+        trusted credential holder, like the signer), never the agent's. Dual-homed so it can reach
+        the real upstream while living on the agent's sealed network."""
+        inject = spec["inject"]
+        key_env: list[str] = []
+        for var in sorted({m.group(1) for v in inject.values() for m in _ENV_REF.finditer(v)}):
+            resolved = os.environ.get(var)
+            if resolved is None:
+                raise DockerError(f"{var} is required for credential injection but is not set")
+            key_env += ["-e", f"{var}={resolved}"]
+            self._secrets[resolved] = f"<redacted:{var}>"  # scrub if it ever surfaces anywhere
+        inject_args: list[str] = []
+        for header, value in inject.items():
+            inject_args += ["--inject", f"{header}={value}"]
+        _docker([
+            "run", "-d", "--name", name, "--network", sealed_net,
+            *_bind(REPO_ROOT, "/opt/blackbox", readonly=True), *_bind(proxy_dir, "/proxy"),
+            "-e", "PYTHONPATH=/opt/blackbox", "-w", "/opt/blackbox", *key_env, self.image,
+            "python", "-m", "blackbox.auth_proxy", "--upstream", spec["upstream"],
+            "--port", "9000", "--log", "/proxy/auth.jsonl", *inject_args,
+        ])
+        _docker(["network", "connect", egress_net, name])
+        deadline = time.time() + 20
+        while time.time() < deadline:
+            if "auth-proxy port=" in _docker(["logs", name], check=False).stdout:
+                break
+            time.sleep(0.3)
+        else:
+            raise DockerError(f"auth proxy did not start: {_docker(['logs', name], check=False).stdout}")
+        ip = _docker(
+            ["inspect", "-f", f"{{{{(index .NetworkSettings.Networks \"{sealed_net}\").IPAddress}}}}", name]
+        ).stdout.strip()
+        if not ip:
+            raise DockerError("could not determine auth proxy IP on the sealed network")
+        return ip
+
+    def _read_auth_proxy(self, proxy_dir: Path) -> list[dict]:
+        log = proxy_dir / "auth.jsonl"
+        out: list[dict] = []
+        if not log.exists():
+            return out
+        for line in log.read_text(encoding="utf-8", errors="replace").splitlines():
+            if not line.strip():
+                continue
+            event = json.loads(line)
+            out.append({"source": "auth_proxy_forwarded", "host": event.get("upstream"),
+                        "path": event.get("path"), "status": event.get("status")})
+        return out
 
     def _read_proxy(self, proxy_dir: Path) -> tuple[list[dict], list[dict]]:
         log = proxy_dir / "egress.jsonl"
