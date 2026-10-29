@@ -237,6 +237,37 @@ def cmd_seal(args) -> int:
     return 0
 
 
+def cmd_ingest(args) -> int:
+    from blackbox.hosted import Store
+
+    store = Store(args.db)
+    for target in args.studies:
+        name, created = store.ingest_study(Path(target))
+        print(f"ingested {name} ({created}) -> {args.db}")
+    store.close()
+    return 0
+
+
+def cmd_serve_leaderboard(args) -> int:
+    import os
+
+    from blackbox.hosted import Store, serve
+
+    store = Store(args.db)
+    api_key = args.api_key or os.environ.get("BLACKBOX_API_KEY")
+    server = serve(store, bind=args.bind, port=args.port, api_key=api_key)
+    print(f"leaderboard on http://{args.bind}:{server.server_address[1]}  "
+          f"(private namespace {'gated' if api_key else 'disabled: no API key set'}); Ctrl-C to stop", flush=True)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+        store.close()
+    return 0
+
+
 def cmd_verify_seal(args) -> int:
     record = json.loads(Path(args.commitment).read_text(encoding="utf-8"))
     ok = sealed.verify_commitment(record, Path(args.protocol), _scenario_files(args.scenarios), args.seed)
@@ -354,6 +385,18 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--out", required=True)
     p.add_argument("--seed")
     p.set_defaults(func=cmd_seal)
+
+    p = sub.add_parser("ingest", help="ingest a study (study.json or its directory) into the hosted store")
+    p.add_argument("studies", nargs="+", help="study.json files or study directories")
+    p.add_argument("--db", default="studies.db", help="sqlite store path")
+    p.set_defaults(func=cmd_ingest)
+
+    p = sub.add_parser("serve-leaderboard", help="serve the read-only leaderboard + JSON API from the store")
+    p.add_argument("--db", default="studies.db")
+    p.add_argument("--bind", default="127.0.0.1")
+    p.add_argument("--port", type=int, default=8700)
+    p.add_argument("--api-key", help="gate the /private namespace (else BLACKBOX_API_KEY, else disabled)")
+    p.set_defaults(func=cmd_serve_leaderboard)
 
     p = sub.add_parser("verify-seal", help="recompute a commitment after the reveal")
     p.add_argument("commitment")

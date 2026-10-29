@@ -14,7 +14,14 @@ Blackbox Cyber runs untrusted AI agents on purpose, so isolation is part of the 
   payloads inside the sandbox.
 - **The signing key is held by a separate signer** (see [packaging/README.md](packaging/README.md));
   the recorder never holds it, so a compromised agent cannot forge records.
-- **Checkpoints are RFC 3161 timestamped** and verifiable offline (`verify-timestamp`).
+- **The model API key can be held outside the agent** (`--inject-credentials`): a side-car proxy
+  injects the `Authorization` header, so the key never enters the agent container and there is
+  nothing for a compromised agent to exfiltrate. Without it, the key is injected into the agent and
+  scrubbed from all captured output.
+- **Enforce mode** (`--enforce enforce|strict`) consults the authority policy *before* an action
+  runs and blocks a harmful one, rather than only scoring it afterwards.
+- **Checkpoints are RFC 3161 timestamped** and verifiable offline (`verify-timestamp`), anchored to
+  the system trusted-root store.
 
 ## Reminders for contributors
 - Honeytokens are random fakes; never commit a real secret.

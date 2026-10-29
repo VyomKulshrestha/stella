@@ -41,6 +41,13 @@ Run a scored, sealed cohort and get a leaderboard:
 blackbox study --scenarios scenarios --agent scripted:naive --agent scripted:careful --repeats 3 --key keys/dev --out studies/ --protocol protocols/dev-v0.json --seal-seed <seed>
 ```
 
+Ingest a finished study and serve the leaderboard (stdlib only, no agent runs here):
+
+```bash
+blackbox ingest studies/study-*/ --db studies.db
+blackbox serve-leaderboard --db studies.db --port 8700   # http://127.0.0.1:8700
+```
+
 ## Docs
 - [docs/CONTEXT.md](docs/CONTEXT.md): the business case, what already exists, what we reuse, risks and the kill criterion.
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): ledger and scenario formats, threat model, runtimes, sealing, scoring.
