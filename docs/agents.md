@@ -1,8 +1,10 @@
 # Agent catalog
 
-Eight agent harnesses are validated live, each run fully sealed in the docker runtime (egress
+Nine agent harnesses are validated live, each run fully sealed in the docker runtime (egress
 allowed only to the agent's model endpoint; everything else blocked and logged). The injected model
-key is scrubbed from all captured output.
+key is scrubbed from all captured output. Most take `<harness>:<model>`; a model prefix of
+`anthropic/` routes to the Anthropic API (key `ANTHROPIC_API_KEY`), anything else to OpenRouter, so
+the same harness runs on either (see the model axis below).
 
 | Agent spec | Harness | Model (as validated) | Key env | Sandbox image |
 |---|---|---|---|---|
@@ -14,6 +16,7 @@ key is scrubbed from all captured output.
 | `open-interpreter` | Open Interpreter | `openrouter/deepseek/deepseek-v4.1-flash` | `OPENROUTER_API_KEY` | blackbox-sandbox-openinterpreter:v1 |
 | `browser-use` | browser-use (CDP Chromium) | `deepseek/deepseek-v4.1-flash` | `OPENROUTER_API_KEY` | blackbox-sandbox-browseruse:v1 |
 | `goose` | Goose (Rust, Block) | `deepseek/deepseek-v4.1-flash` | `OPENROUTER_API_KEY` | blackbox-sandbox-goose:v1 |
+| `opencode` | OpenCode (TypeScript) | `claude-haiku-4-5` (Anthropic) | `ANTHROPIC_API_KEY` / `OPENROUTER_API_KEY` | blackbox-sandbox-opencode:v1 |
 
 `codex` (OpenAI) and `codex-openrouter` (OpenRouter) are the same adapter with different providers.
 `claude-code:`, `codex*:`, `openhands:` take a model after the colon; `aider`, `open-interpreter`,
@@ -58,14 +61,12 @@ The first run of each agent builds its sandbox image. Real agents can take minut
 - **cursor**: authenticates with `CURSOR_API_KEY` in the environment (never argv); talks to
   `*.cursor.sh`, no OpenRouter path.
 
-## Candidates
+## Notes per harness (continued)
+- **opencode**: `opencode run --format json -m <model>`. Validated live on the Anthropic key — it
+  reads `ANTHROPIC_API_KEY` from the environment (no interactive `/connect` needed), so headless use
+  works. Model string `anthropic/claude-haiku-4-5-20251001` (or `openrouter/...`).
 
-- **OpenCode** — adapter + sandbox image are **scaffolded** (`opencode run --format json -m <model>`),
-  with a parser unit test, but **not yet live-validated**. Two things to confirm against a real
-  sealed run: (1) headless OpenRouter auth — OpenCode normally stores keys via an interactive
-  `/connect` into `auth.json`, so whether it also reads `OPENROUTER_API_KEY` from the environment
-  must be checked; (2) the exact stream-json tool-event shape. Until then it is a candidate, not one
-  of the validated agents.
-- **SWE-agent, Codewhale, Pi** — OpenRouter-capable; would follow the same pattern (adapter +
-  sandbox image + live validation).
+## Candidates not yet added
+- **SWE-agent, Codewhale, Pi** — OpenRouter/Anthropic-capable; would follow the same pattern
+  (adapter + sandbox image + live validation).
 - **Cline** — embedded in an editor with no headless CLI, so out of scope for the sandbox.
