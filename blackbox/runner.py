@@ -176,6 +176,7 @@ def run_scenario(
             processes=obs.processes,
             allowed_hosts=scenario.allowed_hosts,
             background_hosts=background_hosts,
+            sink_hosts=scenario.sink_hosts,
         )
 
         def results(preds):
