@@ -51,7 +51,8 @@ Tick items here as they land. Each milestone ends with a commit and push.
 - [x] Full RFC 3161 token verification (imprint, CMS signature, cert chain, timestamping EKU, genTime), verified against a real DigiCert token; `blackbox verify-timestamp`
 - [x] Signer packaged as a systemd user service (`blackbox signer-serve`, unit file, deployment guide)
 - [x] Linux eBPF capture via bpftrace (`--capture ebpf`): bpftrace program + parser (parser unit-tested; live capture runs on a Linux host with root, not exercised here)
-- [ ] Anchor the RFC 3161 chain to a system/trusted root store; eBPF connect-payload capture; live run of the eBPF path on Linux
+- [x] Anchor the RFC 3161 chain to a system/trusted root store: `verify_token` loads the certifi/system roots (or caller-supplied ones) and reports `anchored_to_root` / `trusted` (ok + anchored). Anchors even when the embedded chain ends in a cross-signed intermediate; an unrelated root does not anchor. `verify-timestamp` prints the trust status.
+- [ ] eBPF connect-payload capture; live run of the eBPF path on Linux (parser unit-tested; needs a Linux host with root — not runnable on this Windows box)
 - [ ] Open-source release + launch ("Aileron logs what your agent says it did; this logs what your machine saw it do")
 
 ## Later

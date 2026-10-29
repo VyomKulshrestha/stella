@@ -152,6 +152,35 @@ def _find_signed_data(der: bytes) -> bytes:
     raise ValueError("no SignedData / timeStampToken found")
 
 
+def load_default_roots() -> list:
+    """Best-effort system/trusted root store: certifi if present, else the OpenSSL default CA file.
+    Returns a list of x509.Certificate (possibly empty if none can be found)."""
+    import ssl
+
+    from cryptography import x509
+
+    path = None
+    try:
+        import certifi
+
+        path = certifi.where()
+    except Exception:
+        path = ssl.get_default_verify_paths().cafile
+    if not path:
+        return []
+    try:
+        data = open(path, "rb").read()
+    except OSError:
+        return []
+    roots, marker = [], b"-----BEGIN CERTIFICATE-----"
+    for chunk in data.split(marker)[1:]:
+        try:
+            roots.append(x509.load_pem_x509_certificate(marker + chunk))
+        except Exception:
+            continue
+    return roots
+
+
 @dataclass
 class TokenVerification:
     imprint_ok: bool = False
@@ -160,6 +189,8 @@ class TokenVerification:
     chain_ok: bool = False
     eku_timestamping: bool = False
     time_within_cert: bool = False
+    anchored_to_root: bool = False   # chain head is / is issued by a trusted root
+    anchor_checked: bool = False     # a trust store was available to check against
     gen_time: object = None
     signer_subject: str = None
     chain_subjects: list = field(default_factory=list)
@@ -167,14 +198,25 @@ class TokenVerification:
 
     @property
     def ok(self) -> bool:
+        """The token is cryptographically self-consistent (imprint, CMS signature, embedded chain,
+        EKU, genTime). Trust anchoring to a root is reported separately as `anchored_to_root`."""
         return all([self.imprint_ok, self.message_digest_ok, self.signature_ok, self.chain_ok,
                     self.eku_timestamping, self.time_within_cert])
 
+    @property
+    def trusted(self) -> bool:
+        """ok and anchored to a trusted root -- a timestamp you can rely on against a third party."""
+        return self.ok and self.anchored_to_root
 
-def verify_token(token_der: bytes, expected_digest: bytes) -> "TokenVerification":
+
+def verify_token(token_der: bytes, expected_digest: bytes, trust_roots: list | None = None) -> "TokenVerification":
     """Verify an RFC 3161 token covers `expected_digest`: parse TSTInfo, check the message imprint,
-    verify the TSA's CMS signature over the signed attributes, and validate the embedded cert chain
-    and timestamping EKU. Trust anchoring to a root store is left to the caller."""
+    verify the TSA's CMS signature over the signed attributes, validate the embedded cert chain and
+    timestamping EKU, and anchor the chain to a trusted root store.
+
+    `trust_roots` is a list of x509.Certificate; None uses the system/certifi default store. The
+    chain-head must be a trusted root or directly issued by one for `anchored_to_root` (and hence
+    `trusted`) to hold."""
     from cryptography import x509
     from cryptography.hazmat.primitives import hashes
     from cryptography.hazmat.primitives.asymmetric import ec, padding
@@ -251,10 +293,46 @@ def verify_token(token_der: bytes, expected_digest: bytes) -> "TokenVerification
     except Exception as exc:
         v.errors.append(f"signature: {type(exc).__name__}")
 
+    # order the chain from the signer leaf upward by issuer links
+    ordered = []
+    if leaf is not None:
+        by_subject = {c.subject.rfc4514_string(): c for c in certs}
+        cur, seen = leaf, set()
+        while cur is not None and cur.serial_number not in seen:
+            ordered.append(cur)
+            seen.add(cur.serial_number)
+            issuer_name = cur.issuer.rfc4514_string()
+            nxt = by_subject.get(issuer_name)
+            cur = nxt if (nxt is not None and nxt.serial_number not in seen and issuer_name != cur.subject.rfc4514_string()) else None
     try:
-        for child, issuer in zip(certs, certs[1:]):
+        for child, issuer in zip(ordered, ordered[1:]):
             child.verify_directly_issued_by(issuer)
-        v.chain_ok = len(certs) >= 1
+        v.chain_ok = len(ordered) >= 1
     except Exception as exc:
         v.errors.append(f"chain: {type(exc).__name__}")
+
+    # anchor the chain to a trusted root store. The embedded chain can end in a cross-signed
+    # intermediate whose own issuer (the self-signed root) lives only in the store, so the chain is
+    # anchored if ANY link is itself a trusted root or is directly issued by one.
+    roots = trust_roots if trust_roots is not None else load_default_roots()
+    v.anchor_checked = bool(roots)
+    if roots and ordered:
+        root_fprs = {r.fingerprint(hashes.SHA256()) for r in roots}
+        for cert in ordered:
+            if cert.fingerprint(hashes.SHA256()) in root_fprs:
+                v.anchored_to_root = True
+                break
+            if any(_issued_by(cert, r) for r in roots):
+                v.anchored_to_root = True
+                break
+        if not v.anchored_to_root:
+            v.errors.append("chain not anchored to a trusted root")
     return v
+
+
+def _issued_by(child, issuer) -> bool:
+    try:
+        child.verify_directly_issued_by(issuer)
+        return True
+    except Exception:
+        return False

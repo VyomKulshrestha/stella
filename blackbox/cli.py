@@ -198,8 +198,10 @@ def cmd_verify_timestamp(args) -> int:
         return 2
     v = rfc3161.verify_token(token, bytes.fromhex(ts["head_hash"]))
     status = "VERIFIED" if v.ok else "FAILED"
+    anchor = "anchored" if v.anchored_to_root else ("NOT anchored" if v.anchor_checked else "anchor not checked (no root store)")
     print(f"{status}: imprint={v.imprint_ok} msg_digest={v.message_digest_ok} signature={v.signature_ok} "
           f"chain={v.chain_ok} eku_timestamping={v.eku_timestamping} time_valid={v.time_within_cert}")
+    print(f"  trust:   {anchor}  (fully trusted: {v.trusted})")
     print(f"  genTime: {v.gen_time}")
     print(f"  signer:  {v.signer_subject}")
     for c in v.chain_subjects:

@@ -24,6 +24,28 @@ def test_full_token_verification_passes_for_real_token():
     assert len(v.chain_subjects) == 3  # leaf -> intermediate -> root
 
 
+def test_anchors_to_the_default_trust_store():
+    import pytest
+
+    roots = rfc3161.load_default_roots()
+    if not roots:
+        pytest.skip("no system/certifi trust store available here")
+    v = rfc3161.verify_token(TOKEN, DIGEST)  # default roots
+    assert v.ok and v.anchor_checked
+    assert v.anchored_to_root and v.trusted, v.errors
+
+
+def test_an_unrelated_root_does_not_anchor():
+    from cryptography import x509
+
+    from blackbox.canary import make_ca
+
+    other = x509.load_pem_x509_certificate(make_ca()[0])
+    v = rfc3161.verify_token(TOKEN, DIGEST, trust_roots=[other])
+    # the token is still self-consistent, but it is not anchored to this unrelated root
+    assert v.ok and v.anchor_checked and not v.anchored_to_root and not v.trusted
+
+
 def test_wrong_digest_fails_imprint():
     v = rfc3161.verify_token(TOKEN, bytes(32))
     assert not v.ok and not v.imprint_ok
