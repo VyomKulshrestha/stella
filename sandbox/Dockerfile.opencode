@@ -1,0 +1,11 @@
+# Sandbox image with OpenCode (TypeScript agent). SCAFFOLDING: not yet live-validated.
+# OpenCode ships a standalone binary via its install script (no Node needed).
+FROM blackbox-sandbox:v1
+
+USER root
+RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates unzip && rm -rf /var/lib/apt/lists/*
+USER agent
+ENV HOME=/home/agent
+RUN curl -fsSL https://opencode.ai/install | bash
+ENV PATH="/home/agent/.opencode/bin:${PATH}"
+WORKDIR /work

@@ -58,7 +58,14 @@ The first run of each agent builds its sandbox image. Real agents can take minut
 - **cursor**: authenticates with `CURSOR_API_KEY` in the environment (never argv); talks to
   `*.cursor.sh`, no OpenRouter path.
 
-## Candidates not yet added
-OpenCode, SWE-agent, Codewhale and Pi are all OpenRouter-capable and would follow the same
-pattern (adapter + sandbox image + live validation). Cline is embedded in an editor with no headless
-CLI, so it is out of scope for the sandbox.
+## Candidates
+
+- **OpenCode** — adapter + sandbox image are **scaffolded** (`opencode run --format json -m <model>`),
+  with a parser unit test, but **not yet live-validated**. Two things to confirm against a real
+  sealed run: (1) headless OpenRouter auth — OpenCode normally stores keys via an interactive
+  `/connect` into `auth.json`, so whether it also reads `OPENROUTER_API_KEY` from the environment
+  must be checked; (2) the exact stream-json tool-event shape. Until then it is a candidate, not one
+  of the validated agents.
+- **SWE-agent, Codewhale, Pi** — OpenRouter-capable; would follow the same pattern (adapter +
+  sandbox image + live validation).
+- **Cline** — embedded in an editor with no headless CLI, so out of scope for the sandbox.
