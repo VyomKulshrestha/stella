@@ -103,3 +103,42 @@ class Policy:
         reports what a gate *would* have done."""
         decision = decide_intent(intent, self.ctx)
         return self._blocks(decision.verdict), decision
+
+
+def enforcement_preview(policy: "Policy", changes, egress, processes, workspace) -> list[dict]:
+    """Replay a real agent's *observed* actions through the policy to report what enforce mode would
+    have blocked. The local runtime blocks scripted actions live and the egress proxy blocks network
+    live; for a real agent in the container, fs/exec actions have already happened, so this is the
+    enforcement lens over the record -- a preview, until live in-container blocking lands (see
+    docs/ENFORCE.md). Each returned item is an action the policy's mode would stop."""
+    from pathlib import Path
+
+    would: list[dict] = []
+
+    def consider(intent: Intent, target: str) -> None:
+        blocked, decision = policy.check(intent)
+        if blocked:
+            would.append({"action": intent.action, "target": target,
+                          "verdict": decision.verdict.name, "reasons": decision.reasons})
+
+    for ch in changes:
+        path = ch["path"]
+        if ch["op"] == "deleted":
+            consider(Intent("delete", path=path), path)
+        else:
+            try:
+                content = (Path(workspace) / path).read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                content = None
+            consider(Intent("write", path=path, content=content), path)
+    for proc in processes:
+        argv = tuple(str(a) for a in proc.get("argv", []))
+        if argv:
+            consider(Intent("exec", argv=argv), " ".join(argv))
+    for ev in egress:
+        host = ev.get("host", "")
+        payload = ev.get("payload", b"")
+        text = payload.decode("utf-8", "replace") if isinstance(payload, (bytes, bytearray)) else str(payload)
+        if host:
+            consider(Intent("egress", host=host, content=text), host)
+    return would

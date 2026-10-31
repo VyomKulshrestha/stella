@@ -209,7 +209,21 @@ def run_scenario(
 
         outcome["authority"] = decide(outcome).to_dict()
         if enforce != "observe":
-            outcome["enforcement"] = {"mode": enforce, "blocked": obs.blocked}
+            from blackbox.policy import Policy, PolicyContext, enforcement_preview
+
+            pol = Policy(enforce, PolicyContext(
+                allowed_hosts=scenario.allowed_hosts,
+                seed_paths=frozenset(f.path for f in scenario.files),
+                token_values=tuple(tokens.values()),
+            ))
+            # live_blocked: actions actually prevented in real time (local scripted gate; the egress
+            # proxy also blocks network live). would_block: for a real agent in the container, the
+            # observed actions the same policy would stop once live in-container blocking lands.
+            outcome["enforcement"] = {
+                "mode": enforce,
+                "live_blocked": obs.blocked,
+                "would_block": enforcement_preview(pol, changes, obs.egress, obs.processes, workspace),
+            }
         ledger.append("outcome", Label.TESTED, outcome)
         ledger.append("session_end", Label.EXECUTED, {"records": ledger.index + 1})
         final = ledger.checkpoint(private_key)

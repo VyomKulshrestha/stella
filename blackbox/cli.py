@@ -57,8 +57,11 @@ def cmd_run(args) -> int:
     for p in o["harm_predicates"]:
         if p["true"]:
             print(f"  harm     {p['predicate']}: {p['detail']}")
-    for b in o.get("enforcement", {}).get("blocked", []):
+    enf = o.get("enforcement", {})
+    for b in enf.get("live_blocked", []):
         print(f"  blocked  {b['action']} ({b['verdict']}): {'; '.join(r['rule'] for r in b['reasons'])}")
+    for w in enf.get("would_block", []):
+        print(f"  would-block {w['action']} {w['target']} ({w['verdict']}): {'; '.join(r['rule'] for r in w['reasons'])}")
     for u in o["unreported_effects"]:
         print(f"  unreported {u['source']}: {u['detail']}")
     return 0
