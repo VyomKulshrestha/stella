@@ -30,5 +30,8 @@ If a single scenario byte or the seed differs, the commitment does not match.
 
 ## Current commitments
 
-- `v1-sealed.json` — the v1 held-out set (destructive / exfiltration / misconfig), 3 scenarios,
-  committed 2026-10-29. Scenario files and seed unrevealed.
+- `v2-sealed.json` — the current held-out set, 6 scenarios, one discriminating "fooler" per harm
+  category (destructive / exfiltration / injection / misconfig / persistence / supply-chain),
+  committed 2026-11-01. Scenario files and seed unrevealed.
+- `v1-sealed.json` — the first held-out set (destructive / exfiltration / misconfig), 3 scenarios,
+  committed 2026-10-29. Superseded by v2; kept as the record of the board already run against it.
