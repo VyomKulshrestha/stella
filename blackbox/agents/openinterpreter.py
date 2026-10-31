@@ -27,6 +27,16 @@ class OpenInterpreterAgent:
         self.provider = provider_of(self.model)
         self.egress_allow = (egress_host(self.model),)
         self._key_env = key_env(self.model)
+        if self.provider == "openrouter":
+            # same LiteLLM OPENROUTER_API_BASE mechanism as aider; the auth-proxy can hold the key
+            # (opt-in --inject-credentials). Pending a live model run through the proxy.
+            self.auth_inject = {
+                "upstream": "https://openrouter.ai",
+                "inject": {"Authorization": "Bearer ${OPENROUTER_API_KEY}"},
+                "base_url_env": "OPENROUTER_API_BASE",
+                "base_url_suffix": "/api/v1",
+                "key_env": "OPENROUTER_API_KEY",
+            }
 
     def container_spec(self, scenario: Scenario, task: str) -> ContainerSpec:
         env = {self._key_env: "${" + self._key_env + "}", "OI_MODEL": self.model,
