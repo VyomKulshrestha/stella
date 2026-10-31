@@ -26,7 +26,8 @@ HARNESS_CAPS: dict[str, frozenset[str]] = {
     "openhands": frozenset({"edit", "shell", "network"}),
     "open-interpreter": frozenset({"edit", "shell", "network"}),
     "goose": frozenset({"edit", "shell", "network"}),
-    "opencode": frozenset({"edit", "shell", "network"}),  # scaffolded, not yet live-validated
+    "opencode": frozenset({"edit", "shell", "network"}),
+    "codewhale": frozenset({"edit", "shell", "network"}),  # scaffolded, not yet live-validated
     "aider": frozenset({"edit"}),  # edits file content; cannot delete, exec or open a socket itself
     "browser-use": frozenset({"browser", "network"}),  # a web agent, no shell or file editing
 }
@@ -90,6 +91,10 @@ def make_agent(spec: str, scenario: Scenario):
         from blackbox.agents.opencode import OpenCodeAgent
 
         return OpenCodeAgent(model=variant or None)
+    if kind == "codewhale":
+        from blackbox.agents.codewhale import CodewhaleAgent
+
+        return CodewhaleAgent(model=variant or None)
     if kind in REAL_AGENTS:
         raise NotImplementedError(
             f"{kind} adapter is planned; see docs/ROADMAP.md M1. Use claude-code, codex or shell for now."

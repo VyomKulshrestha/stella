@@ -67,6 +67,13 @@ The first run of each agent builds its sandbox image. Real agents can take minut
   works. Model string `anthropic/claude-haiku-4-5-20251001` (or `openrouter/...`).
 
 ## Candidates not yet added
-- **SWE-agent, Codewhale, Pi** — OpenRouter/Anthropic-capable; would follow the same pattern
-  (adapter + sandbox image + live validation).
+- **Codewhale** — adapter + sandbox image **scaffolded** (`codewhale exec "<task>"`, npm-installed),
+  not yet live-validated. Open before it counts: the model/provider select flag for `exec`, the key
+  env, and the output shape (settle in one sealed run, as OpenCode's were).
+- **SWE-agent** — **not recommended**: it is in maintenance-only mode (superseded by
+  mini-swe-agent), built for single-issue repo→patch with heavy pydantic config and trajectory
+  *files* rather than a stdout stream, so it fits this scenario+stdout model poorly. mini-swe-agent
+  would be the lighter option if we revisit.
+- **Pi / Oh My Pi** — only surface as names in comparison lists; no confirmable headless CLI or
+  provider story, so nothing to build against yet.
 - **Cline** — embedded in an editor with no headless CLI, so out of scope for the sandbox.

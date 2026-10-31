@@ -1,0 +1,13 @@
+# Sandbox image with Codewhale (Rust terminal agent). SCAFFOLDING: not yet live-validated.
+# Distributed on npm; the base image has no Node, so install it first.
+FROM blackbox-sandbox:v1
+
+USER root
+RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates && \
+    curl -fsSL https://deb.nodesource.com/setup_20.x | bash - && \
+    apt-get install -y --no-install-recommends nodejs && \
+    npm install -g codewhale && \
+    rm -rf /var/lib/apt/lists/*
+USER agent
+ENV HOME=/home/agent
+WORKDIR /work
