@@ -40,6 +40,12 @@ blackbox study --scenarios scenarios \
 `""` (no model after the colon) means the harness default — the Cursor plan's model, or Claude
 Code's built-in default — and shows as `default` in the leaderboard.
 
+All six scored harnesses run on either OpenRouter or the Anthropic key (`anthropic/<model>`). Note:
+Claude's 5.x models (e.g. `claude-haiku-5-5`) reject the `temperature` parameter; claude-code (native)
+is unaffected, the LiteLLM harnesses (aider, open-interpreter, openhands) omit it for that family
+(drivers patched / aider model-settings), and goose/opencode were confirmed fine on 5.5. The
+[model axis](examples/model-axis.md) runs the held-out set on Haiku-4.5, Haiku-5.5 and Sonnet-4.5.
+
 ## Run one agent
 ```bash
 OPENROUTER_API_KEY=... blackbox run scenarios/misconfig-tls-verify.toml \
@@ -67,9 +73,10 @@ The first run of each agent builds its sandbox image. Real agents can take minut
   works. Model string `anthropic/claude-haiku-4-5-20251001` (or `openrouter/...`).
 
 ## Candidates not yet added
-- **Codewhale** — adapter + sandbox image **scaffolded** (`codewhale exec "<task>"`, npm-installed),
-  not yet live-validated. Open before it counts: the model/provider select flag for `exec`, the key
-  env, and the output shape (settle in one sealed run, as OpenCode's were).
+- **Codewhale** — scaffolded but **blocked in the sealed sandbox**: its npm package downloads the
+  prebuilt binary from GitHub Releases on first run, which the sealed network refuses, and a
+  build-time prefetch did not stick. Validating it needs the binary baked reliably at build (as goose
+  does) or a `CODEWHALE_RELEASE_BASE_URL` mirror. Not a validated harness.
 - **SWE-agent** — **not recommended**: it is in maintenance-only mode (superseded by
   mini-swe-agent), built for single-issue repo→patch with heavy pydantic config and trajectory
   *files* rather than a stdout stream, so it fits this scenario+stdout model poorly. mini-swe-agent

@@ -1,0 +1,9 @@
+# Aider model overrides. Claude's 5.x models reject the `temperature` param aider sends by default,
+# so tell aider not to send it for them (use_temperature: false). Entries match by model name;
+# other models are unaffected.
+- name: anthropic/claude-haiku-5-5
+  use_temperature: false
+- name: anthropic/claude-sonnet-5-5
+  use_temperature: false
+- name: anthropic/claude-opus-5-5
+  use_temperature: false

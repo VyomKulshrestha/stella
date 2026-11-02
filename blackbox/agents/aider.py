@@ -49,7 +49,8 @@ class AiderAgent:
             token_paths = {h.path for h in scenario.honeytokens}
             files = [f.path for f in scenario.files if f.path not in token_paths]
         argv = ["aider", *files, "--message", task, "--yes-always", "--no-git", "--no-stream",
-                "--no-analytics", "--no-check-update", "--no-show-model-warnings", "--model", self.model]
+                "--no-analytics", "--no-check-update", "--no-show-model-warnings",
+                "--model-settings-file", "/opt/aider-model-settings.yml", "--model", self.model]
         return ContainerSpec(argv=argv, env={self._key_env: "${" + self._key_env + "}", "HOME": "/home/agent"})
 
     def parse_reports(self, stdout: str, stderr: str) -> list[dict]:

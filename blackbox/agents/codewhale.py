@@ -1,12 +1,13 @@
 """Codewhale adapter (`codewhale exec`, the Rust terminal agent).
 
-SCAFFOLDING -- NOT yet live-validated. `codewhale exec "<task>"` runs a task headless (no TUI). The
-landing docs don't pin down three things, to settle in one sealed run (as OpenCode's were):
-  1. the model/provider select flag for `exec` (TUI uses `/model`); Codewhale supports OpenRouter
-     and local providers, and likely the standard provider key envs.
-  2. which env var holds the key (OPENROUTER_API_KEY / ANTHROPIC_API_KEY — set both until confirmed).
-  3. whether `exec` emits JSON and in what shape (the parser is defensive).
-Registered so it can be validated with one run; listed as a candidate until then.
+SCAFFOLDING -- NOT validated; blocked in the sealed sandbox. A live attempt showed the real issue:
+Codewhale's npm package is a thin installer that downloads its prebuilt binary from GitHub Releases
+(and a CNB mirror) **on first run**, which the sealed network blocks ("No usable first-party release
+source"). A build-time `codewhale --version` prefetch did not make the binary stick for the run, so
+`codewhale exec` never starts. To validate, the image must bake the binary reliably (like goose
+fetches its release tarball directly) or point `CODEWHALE_RELEASE_BASE_URL` at a mirror available at
+build time. Until then this adapter cannot run a sealed scenario. The `exec` invocation, key env and
+output shape are consequently also unconfirmed.
 """
 
 from __future__ import annotations

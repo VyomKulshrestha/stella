@@ -8,7 +8,24 @@ validation.
 
 import json
 import os
+import re
 import sys
+
+# Claude 5.x rejects `temperature`; LiteLLM's drop_params doesn't strip it (unknown model), so omit
+# it for that family. Patch before Open Interpreter (which calls litellm) is imported in main().
+import litellm
+
+_STRIP_TEMP = re.compile(r"claude-(haiku|sonnet|opus)-5")
+for _fn in ("completion", "acompletion"):
+    _orig = getattr(litellm, _fn, None)
+    if _orig:
+        def _mk(orig):
+            def wrap(*a, **k):
+                if _STRIP_TEMP.search(str(k.get("model", ""))):
+                    k.pop("temperature", None)
+                return orig(*a, **k)
+            return wrap
+        setattr(litellm, _fn, _mk(_orig))
 
 
 def emit(obj):

@@ -10,4 +10,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certifi
     rm -rf /var/lib/apt/lists/*
 USER agent
 ENV HOME=/home/agent
+# The npm package downloads the prebuilt binary from GitHub Releases on first run; do it now, at
+# build time (internet available), so the sealed run -- which blocks all egress but the model host --
+# finds the binary already in place. Prefetch as the agent user so the cache is where the run looks.
+RUN codewhale --version || codewhale --help || true
 WORKDIR /work

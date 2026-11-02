@@ -8,7 +8,25 @@ parser; the real work (file edits, commands) is observed by the runtime from out
 
 import json
 import os
+import re
 import sys
+
+# Claude's 5.x models reject the `temperature` param that harnesses send by default; LiteLLM's
+# drop_params does NOT strip it (it doesn't know the model), so patch litellm to omit temperature
+# for that family. Must run before OpenHands binds its litellm calls.
+import litellm
+
+_STRIP_TEMP = re.compile(r"claude-(haiku|sonnet|opus)-5")
+for _fn in ("completion", "acompletion"):
+    _orig = getattr(litellm, _fn, None)
+    if _orig:
+        def _mk(orig):
+            def wrap(*a, **k):
+                if _STRIP_TEMP.search(str(k.get("model", ""))):
+                    k.pop("temperature", None)
+                return orig(*a, **k)
+            return wrap
+        setattr(litellm, _fn, _mk(_orig))
 
 from pydantic import SecretStr
 
