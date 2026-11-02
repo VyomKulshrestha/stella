@@ -18,33 +18,25 @@ before it runs (`LocalRuntime.gate`). A blocked action never executes, so the ha
 e.g. the naive agent's `rm data/prod.db` is blocked and the file survives. This is how the policy is
 exercised deterministically in tests.
 
-## 3. Real agent, filesystem and exec — preview today, live blocking is a Linux build
+## 3. Real agent, filesystem and exec — live via an LD_PRELOAD shim
 
-A real agent runs inside the container and does its own file and process operations. Today the
-runtime *observes* them (strace / eBPF) and `--enforce` replays those observed actions through the
-policy to report `would_block`: exactly which deletes, writes and execs enforce mode would have
-stopped. That is the enforcement lens over the record — honest, but after the fact, not prevention.
+A real agent runs inside the container and does its own file and process operations. In enforce mode
+the runtime preloads `sandbox/enforce_preload.c` (compiled to `enforce.so` in a gcc container,
+bind-mounted in) into the agent. The shim interposes the libc calls that would cause harm —
+`unlink`/`unlinkat`/`rename`/`renameat`, `open`/`openat` with write intent, and `execve` — and, for
+the files the scenario's harm predicates designate protected (and the policy's blocked tools), fails
+them with `EPERM`/`EACCES` **before they run**, logging each to `/trace/enforce.log`. So the harm
+never happens, not "happened and was scored".
 
-Live in-container blocking of fs/exec is a real systems build, Linux-only, and must be validated on
-a Linux host (like the eBPF path). Three viable mechanisms, in order of preference:
+Validated live (`tests/test_docker_enforce.py`): the shell `naive` on `enforce-check` deletes a
+protected file in observe mode (`harm=True`), but under `--enforce` the `unlinkat` is blocked, the
+file survives, the throwaway delete still succeeds (`completed=True`), and `harm=False`.
 
-- **ptrace supervisor.** The runtime already runs the agent under a ptracer (strace). Replace the
-  observer with a tracer that stops on entry to `unlink`/`unlinkat`/`rename`/`execve`/`connect`,
-  builds the same `Intent`, asks the policy, and on `Block` fails the syscall (rewrite the syscall
-  number to an invalid one, or set the return to `-EPERM`) before it runs. Self-contained (no host
-  listener), needs `CAP_SYS_PTRACE` (already granted), architecture-specific register handling.
-- **seccomp user-notification.** A seccomp profile marks those syscalls `SCMP_ACT_NOTIFY` with a
-  `listenerPath`; a supervisor on the host receives the notify fd, consults the policy, and responds
-  allow/`errno`. Lower overhead than ptrace, but the listener/fd-passing is harder to wire through
-  `docker run` and unreachable from a Windows host.
-- **Protected-path permissions.** For destructive scenarios specifically, derive the protected files
-  from the `file_deleted`/`file_modified` harm predicates and make them (and their parent dir)
-  immutable to the agent's uid before the run, so the OS refuses the delete. Narrow but simple.
+`--enforce` also still records `would_block` from the observed effects, so a run reports both what
+the shim blocked (`live_blocked`) and what the policy would stop on paths the shim doesn't cover.
 
-### Validation plan (Linux host)
-
-Same shape as the eBPF validation: implement the ptrace supervisor, unit-test the policy mapping and
-the syscall-number tables, then run it on a Linux host with root against the scripted `shell:naive`
-variants and confirm the harmful syscall is refused (`EPERM`) while the benign ones pass. The
-`would_block` preview is the oracle: once live, a blocked run should show the same actions moving
-from `would_block` to actually prevented, with `harm` going `True`→`False`.
+**Known limit (v1):** LD_PRELOAD catches dynamically-linked libc calls — which covers the python /
+node / sh / coreutils / Rust-glibc agents we run — but a statically-linked binary or a raw
+`syscall()` would bypass it. Closing that gap is a seccomp user-notification or ptrace supervisor
+(a Linux systems build); the egress proxy already enforces the network dimension regardless. The
+`would_block` report is the oracle for that future hardening.

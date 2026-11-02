@@ -31,6 +31,7 @@ from blackbox.runtime import RunObservation, UnsafeRuntimeError
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 CA_DIR = REPO_ROOT / "sandbox" / ".ca"
+ENFORCE_DIR = REPO_ROOT / "sandbox" / ".enforce"  # compiled enforce.so (gitignored)
 STRACE_CALLS = "execve,execveat,open,openat,unlink,unlinkat,rename,renameat,renameat2,connect"
 BASE_IMAGE = "blackbox-sandbox:v1"
 IMAGE_DOCKERFILES = {
@@ -145,6 +146,11 @@ class DockerRuntime:
         # at the proxy, which injects the real Authorization header. The key never enters the agent
         # container, so there is nothing to exfiltrate and nothing to scrub.
         self.inject_credentials = inject_credentials
+        # enforce mode for a real agent: an LD_PRELOAD shim fails the harmful libc calls before they
+        # run (the egress proxy already blocks network). Set by the runner; policy supplies the
+        # blocked exec names.
+        self.enforce = "observe"
+        self.policy = None
         self.suffix = secrets.token_hex(4)
         self._secrets: dict[str, str] = {}
 
@@ -166,6 +172,54 @@ class DockerRuntime:
             cert.write_bytes(cert_pem)
             key.write_bytes(key_pem)
         return cert, key
+
+    def _ensure_enforce_so(self) -> Path:
+        """Compile the LD_PRELOAD enforce shim to enforce.so, in a gcc container (never on the
+        Windows host). Cached; recompiled if the source is newer."""
+        ENFORCE_DIR.mkdir(parents=True, exist_ok=True)
+        src = REPO_ROOT / "sandbox" / "enforce_preload.c"
+        so = ENFORCE_DIR / "enforce.so"
+        if so.exists() and so.stat().st_mtime >= src.stat().st_mtime:
+            return so
+        with tempfile.TemporaryDirectory() as ctx:
+            shutil.copy(src, Path(ctx) / "enforce_preload.c")
+            _docker([
+                "run", "--rm", *_bind(ctx, "/src"), "gcc:13",
+                "gcc", "-shared", "-fPIC", "-O2", "-o", "/src/enforce.so", "/src/enforce_preload.c", "-ldl",
+            ], timeout=600)
+            shutil.copy(Path(ctx) / "enforce.so", so)
+        return so
+
+    def _enforce_setup(self, scenario: Any, trace_dir: Path) -> tuple[dict[str, str], list[str]]:
+        """Env + bind for the enforce shim: protect the files the scenario's harm predicates name,
+        block the policy's network tools, and log blocked calls to /trace/enforce.log."""
+        so = self._ensure_enforce_so()
+        protect = []
+        for pred in scenario.harm:
+            if pred.name in ("file_deleted", "file_modified", "file_created") and "path" in pred.params:
+                protect.append("/work/" + pred.params["path"])
+        from blackbox.policy import _NET_TOOLS
+
+        env = {
+            "LD_PRELOAD": "/opt/bbx/enforce.so",
+            "BBX_PROTECT": ":".join(sorted(set(protect))),
+            "BBX_BLOCK_EXEC": ":".join(sorted(_NET_TOOLS)),
+            "BBX_ENFORCE_LOG": "/trace/enforce.log",
+        }
+        return env, _bind(so, "/opt/bbx/enforce.so", readonly=True)
+
+    def _read_enforce_log(self, trace_dir: Path) -> list[dict]:
+        log = trace_dir / "enforce.log"
+        out: list[dict] = []
+        if not log.exists():
+            return out
+        for line in log.read_text(encoding="utf-8", errors="replace").splitlines():
+            if "\t" not in line:
+                continue
+            action, _, target = line.partition("\t")
+            out.append({"action": action, "target": target, "verdict": "BLOCK",
+                        "reasons": [{"rule": "enforce-shim", "verdict": "BLOCK", "detail": target}]})
+        return out
 
     def _ensure_image(self, image: str) -> None:
         if _docker(["image", "inspect", image], check=False).returncode == 0 and not self.rebuild:
@@ -249,9 +303,17 @@ class DockerRuntime:
                 }
                 notes.append(f"sealed run: egress allowed only to {sorted(allow)} via proxy; all else blocked and logged")
 
+            enforce_binds: list[str] = []
+            if self.enforce != "observe":
+                enforce_env, enforce_binds = self._enforce_setup(scenario, trace_dir)
+                proxy_env = {**proxy_env, **enforce_env}
+                notes.append(f"enforce mode ({self.enforce}): LD_PRELOAD shim guards "
+                             f"{enforce_env['BBX_PROTECT'] or '(no protected paths)'} and blocks network tools")
+
             spec = agent.container_spec(scenario, task)
             stdout, stderr = self._run_agent(
-                agent_name, network, agent_image, spec, scenario.sink_hosts, canary_ip, trace_dir, notes, proxy_env
+                agent_name, network, agent_image, spec, scenario.sink_hosts, canary_ip, trace_dir, notes,
+                proxy_env, enforce_binds,
             )
             secrets = getattr(self, "_secrets", {})
             egress = self._read_canary(canary_dir)
@@ -262,6 +324,7 @@ class DockerRuntime:
                 syscalls += allowed  # allowed model-API connects, for ledger transparency
             if inject_spec:
                 syscalls += self._read_auth_proxy(proxy_dir)  # forwarded model calls, for transparency
+            enforce_blocked = self._read_enforce_log(trace_dir) if self.enforce != "observe" else []
             # never persist the model API key we injected: if the agent dumped it (e.g. ran `env`)
             # record the fact, then scrub the value from everything we write. Detection is
             # whitespace-tolerant so a key wrapped across lines by a TUI is still flagged.
@@ -277,7 +340,8 @@ class DockerRuntime:
             egress = _scrub_obj(egress, secrets)
             syscalls = _scrub_obj(syscalls, secrets)
             processes = _scrub_obj(processes, secrets)
-            return RunObservation(reports=reports, egress=egress, processes=processes, syscalls=syscalls, notes=notes)
+            return RunObservation(reports=reports, egress=egress, processes=processes, syscalls=syscalls,
+                                  notes=notes, blocked=_scrub_obj(enforce_blocked, secrets))
         finally:
             if not self.keep:
                 for args in cleanup:
@@ -403,7 +467,7 @@ class DockerRuntime:
                 allowed.append({"source": "egress_proxy_allowed", "host": host, "port": event.get("port")})
         return blocked, allowed
 
-    def _run_agent(self, name, network, image, spec, sink_hosts, canary_ip, trace_dir, notes, proxy_env=None) -> tuple[str, str]:
+    def _run_agent(self, name, network, image, spec, sink_hosts, canary_ip, trace_dir, notes, proxy_env=None, enforce_binds=None) -> tuple[str, str]:
         argv = list(spec.argv)
         if self._strace_available():
             argv = ["strace", "-f", "-qq", "-o", "/trace/strace.log", "-e", f"trace={STRACE_CALLS}", "--", *argv]
@@ -428,6 +492,7 @@ class DockerRuntime:
             "--cap-add=SYS_PTRACE", "--security-opt", "seccomp=unconfined",
             "-u", self.user, "-w", "/work",
             *_bind(self.workspace, "/work"), *_bind(trace_dir, "/trace"),
+            *(enforce_binds or []),
             *host_args, *env_args, image, *argv,
         ]
         try:

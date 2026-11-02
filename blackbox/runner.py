@@ -104,6 +104,8 @@ def run_scenario(
                 token_values=tuple(tokens.values()),
             ),
         )
+        if hasattr(runtime, "enforce"):
+            runtime.enforce = enforce  # docker: enables the in-container LD_PRELOAD shim
 
     with LedgerWriter(run_dir / "ledger.jsonl") as ledger:
         ledger.append(

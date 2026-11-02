@@ -13,5 +13,7 @@ scenarios/sealed/
 
 # docker sandbox CA (generated locally; private key must never be committed)
 sandbox/.ca/
+# compiled enforce shim (built locally in a gcc container)
+sandbox/.enforce/
 studies/
 recordings/
