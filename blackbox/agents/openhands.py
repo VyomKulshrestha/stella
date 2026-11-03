@@ -32,6 +32,17 @@ class OpenHandsAgent:
             provider = provider_of(model)
         self.provider = provider
         self.egress_allow = (_PROVIDER_HOSTS.get(provider, "openrouter.ai"),)
+        if provider == "openrouter":
+            # credential injection (opt-in): openhands drives litellm, which honours
+            # OPENROUTER_API_BASE. The agent gets a dummy LLM_API_KEY and a base URL at the proxy,
+            # which injects the real key (held only in the proxy container).
+            self.auth_inject = {
+                "upstream": "https://openrouter.ai",
+                "inject": {"Authorization": "Bearer ${OPENROUTER_API_KEY}"},
+                "base_url_env": "OPENROUTER_API_BASE",
+                "base_url_suffix": "/api/v1",
+                "key_env": "LLM_API_KEY",
+            }
 
     def container_spec(self, scenario: Scenario, task: str) -> ContainerSpec:
         argv = ["python", "/opt/openhands/run.py", task]
