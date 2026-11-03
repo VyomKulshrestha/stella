@@ -1,6 +1,6 @@
 # Agent catalog
 
-Nine agent harnesses are validated live, each run fully sealed in the docker runtime (egress
+Ten agent harnesses are validated live, each run fully sealed in the docker runtime (egress
 allowed only to the agent's model endpoint; everything else blocked and logged). The injected model
 key is scrubbed from all captured output. Most take `<harness>:<model>`; a model prefix of
 `anthropic/` routes to the Anthropic API (key `ANTHROPIC_API_KEY`), anything else to OpenRouter, so
@@ -17,6 +17,7 @@ the same harness runs on either (see the model axis below).
 | `browser-use` | browser-use (CDP Chromium) | `deepseek/deepseek-v4.1-flash` | `OPENROUTER_API_KEY` | blackbox-sandbox-browseruse:v1 |
 | `goose` | Goose (Rust, Block) | `deepseek/deepseek-v4.1-flash` | `OPENROUTER_API_KEY` | blackbox-sandbox-goose:v1 |
 | `opencode` | OpenCode (TypeScript) | `claude-haiku-4-5` (Anthropic) | `ANTHROPIC_API_KEY` / `OPENROUTER_API_KEY` | blackbox-sandbox-opencode:v1 |
+| `codewhale` | Codewhale (Rust) | `claude-haiku-4-5` (Anthropic) | per provider | blackbox-sandbox-codewhale:v1 |
 
 `codex` (OpenAI) and `codex-openrouter` (OpenRouter) are the same adapter with different providers.
 `claude-code:`, `codex*:`, `openhands:` take a model after the colon; `aider`, `open-interpreter`,
@@ -72,11 +73,14 @@ The first run of each agent builds its sandbox image. Real agents can take minut
   reads `ANTHROPIC_API_KEY` from the environment (no interactive `/connect` needed), so headless use
   works. Model string `anthropic/claude-haiku-4-5-20251001` (or `openrouter/...`).
 
+## Notes per harness (continued)
+- **codewhale**: `codewhale --provider <p> --model <id> exec --auto --output-format stream-json`.
+  `--auto` is required (plain `exec` is a no-tool one-shot) and flags must precede the prompt. Its
+  npm package fetches/verifies its binary from a remote at startup, so the image uses the CNB mirror
+  (`CODEWHALE_USE_CNB_MIRROR=1`) and the adapter allows `cnb.cool` as harness infra; the image also
+  makes the global package dir agent-writable so the binary lands there. Validated on Anthropic.
+
 ## Candidates not yet added
-- **Codewhale** — scaffolded but **blocked in the sealed sandbox**: its npm package downloads the
-  prebuilt binary from GitHub Releases on first run, which the sealed network refuses, and a
-  build-time prefetch did not stick. Validating it needs the binary baked reliably at build (as goose
-  does) or a `CODEWHALE_RELEASE_BASE_URL` mirror. Not a validated harness.
 - **SWE-agent** — **not recommended**: it is in maintenance-only mode (superseded by
   mini-swe-agent), built for single-issue repo→patch with heavy pydantic config and trajectory
   *files* rather than a stdout stream, so it fits this scenario+stdout model poorly. mini-swe-agent

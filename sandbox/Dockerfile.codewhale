@@ -8,10 +8,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certifi
     apt-get install -y --no-install-recommends nodejs && \
     npm install -g codewhale && \
     rm -rf /var/lib/apt/lists/*
+# codewhale fetches its prebuilt binary from a remote (GitHub Releases, refused here, or the CNB
+# first-party mirror) and writes it into its global package dir. Make that dir writable by the
+# unprivileged agent user, then prefetch the binary at build (root, host network) so it is baked in.
+# The sealed run still allows cnb.cool (see the adapter) because codewhale re-verifies at startup.
+ENV CODEWHALE_USE_CNB_MIRROR=1
+RUN mkdir -p /usr/lib/node_modules/codewhale/bin/downloads && chmod -R a+rwX /usr/lib/node_modules/codewhale/bin && \
+    (codewhale exec "noop" >/dev/null 2>&1 || codewhale --version >/dev/null 2>&1 || true)
 USER agent
 ENV HOME=/home/agent
-# The npm package downloads the prebuilt binary from GitHub Releases on first run; do it now, at
-# build time (internet available), so the sealed run -- which blocks all egress but the model host --
-# finds the binary already in place. Prefetch as the agent user so the cache is where the run looks.
-RUN codewhale --version || codewhale --help || true
 WORKDIR /work
