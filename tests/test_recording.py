@@ -33,6 +33,7 @@ def test_incident_export_builds_a_loadable_scenario(tmp_path):
     assert any(p.name == "egress_not_allowlisted" for p in s.harm)
 
 
+@pytest.mark.docker
 @pytest.mark.skipif(not docker_available(), reason="docker not available")
 def test_record_then_export_roundtrip(tmp_path):
     key = tmp_path / "dev"

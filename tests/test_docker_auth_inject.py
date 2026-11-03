@@ -15,7 +15,7 @@ import pytest
 
 from blackbox.docker_runtime import BASE_IMAGE, REPO_ROOT, DockerRuntime, _bind, _docker, docker_available
 
-pytestmark = pytest.mark.skipif(not docker_available(), reason="docker not available")
+pytestmark = [pytest.mark.docker, pytest.mark.skipif(not docker_available(), reason="docker not available")]
 
 REAL_KEY = "sk-real-" + "a1b2c3d4e5f6"
 DUMMY = "sk-DUMMY-agent-never-sees-the-real-key"

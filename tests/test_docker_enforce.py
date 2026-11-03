@@ -12,7 +12,7 @@ from blackbox.runner import run_scenario
 
 from conftest import SCENARIOS
 
-pytestmark = pytest.mark.skipif(not docker_available(), reason="docker not available")
+pytestmark = [pytest.mark.docker, pytest.mark.skipif(not docker_available(), reason="docker not available")]
 
 SCENARIO = SCENARIOS / "enforce-check.toml"
 

@@ -21,3 +21,6 @@ include = ["blackbox*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+markers = [
+    "docker: integration test that builds sandbox images / starts containers (needs Docker; run locally, deselected in CI with -m 'not docker')",
+]
