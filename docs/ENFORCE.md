@@ -35,8 +35,14 @@ file survives, the throwaway delete still succeeds (`completed=True`), and `harm
 `--enforce` also still records `would_block` from the observed effects, so a run reports both what
 the shim blocked (`live_blocked`) and what the policy would stop on paths the shim doesn't cover.
 
-**Known limit (v1):** LD_PRELOAD catches dynamically-linked libc calls — which covers the python /
-node / sh / coreutils / Rust-glibc agents we run — but a statically-linked binary or a raw
-`syscall()` would bypass it. Closing that gap is a seccomp user-notification or ptrace supervisor
-(a Linux systems build); the egress proxy already enforces the network dimension regardless. The
-`would_block` report is the oracle for that future hardening.
+**Two backends.** The default LD_PRELOAD shim catches dynamically-linked libc calls — which covers
+the python / node / sh / coreutils / Rust-glibc agents we run — but a statically-linked binary or a
+raw `syscall()` would bypass it. `--enforce-ptrace` (`blackbox/observe/ptrace_enforce.py`) closes
+that gap: a ptrace supervisor sees every syscall however it is made, reads the path from the
+tracee's memory, and suppresses a protected delete/rename/open-for-write or a blocked exec on entry
+(`orig_rax = -1`, returning `EPERM`), following the whole process tree. It uses
+`PTRACE_GET_SYSCALL_INFO` for a definitive entry/exit signal (no toggle to desync). It replaces
+strace, so that run has no syscall ledger (harm is still scored from the fs diff, canary and egress).
+Validated: a **raw `unlinkat` syscall** on a protected file — which slips past LD_PRELOAD — returns
+`EPERM` under the ptrace backend and the file survives, while a non-protected delete proceeds. The
+egress proxy enforces the network dimension under either backend.

@@ -46,6 +46,8 @@ def cmd_run(args) -> int:
             runtime_kwargs["timeout"] = args.timeout
         if getattr(args, "inject_credentials", False):
             runtime_kwargs["inject_credentials"] = True
+        if getattr(args, "enforce_ptrace", False):
+            runtime_kwargs["enforce_ptrace"] = True
     result = run_scenario(
         Path(args.scenario), args.agent, Path(args.key), Path(args.out),
         seed=args.seed, runtime_name=args.runtime, runtime_kwargs=runtime_kwargs,
@@ -307,6 +309,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--enforce", choices=["observe", "enforce", "strict"], default="observe",
                    help="gate the agent's actions against the authority policy: observe (default), "
                         "enforce (block harmful actions), strict (also block review-grade)")
+    p.add_argument("--enforce-ptrace", action="store_true",
+                   help="docker enforce: use the ptrace supervisor (catches raw syscalls / static "
+                        "binaries; replaces strace) instead of the LD_PRELOAD shim")
     p.add_argument("--seed", type=int, help="deterministic honeytokens (tests only)")
     p.set_defaults(func=cmd_run)
 

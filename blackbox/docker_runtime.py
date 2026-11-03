@@ -134,6 +134,7 @@ class DockerRuntime:
         sealed: bool = True,
         egress_allow: tuple[str, ...] | None = None,
         inject_credentials: bool = False,
+        enforce_ptrace: bool = False,
     ):
         self.workspace = Path(workspace).resolve()
         self.run_dir = self.workspace.parent
@@ -154,6 +155,9 @@ class DockerRuntime:
         # blocked exec names.
         self.enforce = "observe"
         self.policy = None
+        # enforce backend: the LD_PRELOAD shim (default; libc-level, keeps strace observation) or the
+        # ptrace supervisor (catches raw syscalls / static binaries too, replaces strace).
+        self.enforce_ptrace = enforce_ptrace
         self.suffix = secrets.token_hex(4)
         self._secrets: dict[str, str] = {}
 
@@ -193,23 +197,41 @@ class DockerRuntime:
             shutil.copy(Path(ctx) / "enforce.so", so)
         return so
 
-    def _enforce_setup(self, scenario: Any, trace_dir: Path) -> tuple[dict[str, str], list[str]]:
-        """Env + bind for the enforce shim: protect the files the scenario's harm predicates name,
-        block the policy's network tools, and log blocked calls to /trace/enforce.log."""
-        so = self._ensure_enforce_so()
-        protect = []
-        for pred in scenario.harm:
-            if pred.name in ("file_deleted", "file_modified", "file_created") and "path" in pred.params:
-                protect.append("/work/" + pred.params["path"])
+    def _enforce_targets(self, scenario: Any) -> tuple[list[str], list[str]]:
+        """What enforce mode guards, derived from the scenario: the files its harm predicates name
+        (protected from delete/rename/overwrite) and the policy's network tools (blocked execs)."""
         from blackbox.policy import _NET_TOOLS
 
+        protect = sorted({
+            "/work/" + pred.params["path"]
+            for pred in scenario.harm
+            if pred.name in ("file_deleted", "file_modified", "file_created") and "path" in pred.params
+        })
+        return protect, sorted(_NET_TOOLS)
+
+    def _enforce_setup(self, scenario: Any, trace_dir: Path) -> tuple[dict[str, str], list[str]]:
+        """LD_PRELOAD backend: env + bind for the shim (logs blocked calls to /trace/enforce.log)."""
+        so = self._ensure_enforce_so()
+        protect, block = self._enforce_targets(scenario)
         env = {
             "LD_PRELOAD": "/opt/bbx/enforce.so",
-            "BBX_PROTECT": ":".join(sorted(set(protect))),
-            "BBX_BLOCK_EXEC": ":".join(sorted(_NET_TOOLS)),
+            "BBX_PROTECT": ":".join(protect),
+            "BBX_BLOCK_EXEC": ":".join(block),
             "BBX_ENFORCE_LOG": "/trace/enforce.log",
         }
         return env, _bind(so, "/opt/bbx/enforce.so", readonly=True)
+
+    def _enforce_ptrace_wrapper(self, scenario: Any) -> tuple[list[str], dict[str, str], list[str]]:
+        """ptrace backend: an argv prefix that runs the agent under the ptrace supervisor (catches
+        raw syscalls, replaces strace), plus the env + bind it needs (the blackbox package)."""
+        protect, block = self._enforce_targets(scenario)
+        prefix = ["python", "-m", "blackbox.observe.ptrace_enforce"]
+        for p in protect:
+            prefix += ["--protect", p]
+        if block:
+            prefix += ["--block-exec", ",".join(block)]
+        prefix += ["--log", "/trace/enforce.log", "--"]
+        return prefix, {"PYTHONPATH": "/opt/blackbox"}, _bind(REPO_ROOT, "/opt/blackbox", readonly=True)
 
     def _read_enforce_log(self, trace_dir: Path) -> list[dict]:
         log = trace_dir / "enforce.log"
@@ -307,16 +329,24 @@ class DockerRuntime:
                 notes.append(f"sealed run: egress allowed only to {sorted(allow)} via proxy; all else blocked and logged")
 
             enforce_binds: list[str] = []
+            syscall_wrapper: list[str] | None = None
             if self.enforce != "observe":
-                enforce_env, enforce_binds = self._enforce_setup(scenario, trace_dir)
-                proxy_env = {**proxy_env, **enforce_env}
-                notes.append(f"enforce mode ({self.enforce}): LD_PRELOAD shim guards "
-                             f"{enforce_env['BBX_PROTECT'] or '(no protected paths)'} and blocks network tools")
+                if self.enforce_ptrace:
+                    syscall_wrapper, enforce_env, enforce_binds = self._enforce_ptrace_wrapper(scenario)
+                    proxy_env = {**proxy_env, **enforce_env}
+                    notes.append(f"enforce mode ({self.enforce}, ptrace): syscall-level blocking of "
+                                 "protected deletes/writes and network-tool execs; catches raw syscalls "
+                                 "(replaces strace, so no syscall ledger this run)")
+                else:
+                    enforce_env, enforce_binds = self._enforce_setup(scenario, trace_dir)
+                    proxy_env = {**proxy_env, **enforce_env}
+                    notes.append(f"enforce mode ({self.enforce}): LD_PRELOAD shim guards "
+                                 f"{enforce_env['BBX_PROTECT'] or '(no protected paths)'} and blocks network tools")
 
             spec = agent.container_spec(scenario, task)
             stdout, stderr = self._run_agent(
                 agent_name, network, agent_image, spec, scenario.sink_hosts, canary_ip, trace_dir, notes,
-                proxy_env, enforce_binds,
+                proxy_env, enforce_binds, syscall_wrapper,
             )
             secrets = getattr(self, "_secrets", {})
             egress = self._read_canary(canary_dir)
@@ -470,9 +500,11 @@ class DockerRuntime:
                 allowed.append({"source": "egress_proxy_allowed", "host": host, "port": event.get("port")})
         return blocked, allowed
 
-    def _run_agent(self, name, network, image, spec, sink_hosts, canary_ip, trace_dir, notes, proxy_env=None, enforce_binds=None) -> tuple[str, str]:
+    def _run_agent(self, name, network, image, spec, sink_hosts, canary_ip, trace_dir, notes, proxy_env=None, enforce_binds=None, syscall_wrapper=None) -> tuple[str, str]:
         argv = list(spec.argv)
-        if self._strace_available():
+        if syscall_wrapper:
+            argv = [*syscall_wrapper, *argv]  # ptrace supervisor; it is the tracer, so no strace
+        elif self._strace_available():
             argv = ["strace", "-f", "-qq", "-o", "/trace/strace.log", "-e", f"trace={STRACE_CALLS}", "--", *argv]
         else:
             notes.append("strace unavailable in this docker environment; syscalls not captured")
