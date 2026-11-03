@@ -62,13 +62,16 @@ def injection_agent_env(auth_inject: dict, proxy_url: str) -> dict[str, str]:
     replace its key with a dummy. Pure, so the rewrite is unit-tested without docker or a model.
 
     `auth_inject` keys: base_url_env, key_env, optional base_url_suffix (path appended to the proxy
-    URL) and dummy.
+    URL), dummy, and extra_env (further env to set under injection, e.g. to switch a harness to its
+    OpenAI-compatible provider or to dummy out a second key var so the real key never reaches it).
     """
     base = proxy_url.rstrip("/") + auth_inject.get("base_url_suffix", "")
-    return {
+    env = {
         auth_inject["base_url_env"]: base,
         auth_inject["key_env"]: auth_inject.get("dummy", _DUMMY_KEY),
     }
+    env.update(auth_inject.get("extra_env", {}))
+    return env
 
 
 def _docker(args: list[str], timeout: int = 120, check: bool = True) -> subprocess.CompletedProcess:

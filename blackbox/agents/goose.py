@@ -13,6 +13,8 @@ from blackbox.agents._provider import provider_of
 from blackbox.agents.shell import ContainerSpec
 from blackbox.scenario import Scenario
 
+_INJECT_DUMMY = "sk-blackbox-proxy-holds-the-real-key"  # placeholder; the proxy holds the real key
+
 
 class GooseAgent:
     scripted = False
@@ -31,6 +33,18 @@ class GooseAgent:
         else:
             self.provider, self.goose_model, self._key_env = "openrouter", self.model, "OPENROUTER_API_KEY"
             self.egress_allow = ("openrouter.ai",)
+            # credential injection (opt-in): goose has no base-URL override for its openrouter
+            # provider, but its OpenAI-compatible provider honours OPENAI_HOST (bare host; goose
+            # appends /v1). Under injection we switch goose to that provider pointed at the proxy,
+            # and dummy out OPENROUTER_API_KEY so the real key never enters the goose container.
+            self.auth_inject = {
+                "upstream": "https://openrouter.ai",
+                "inject": {"Authorization": "Bearer ${OPENROUTER_API_KEY}"},
+                "base_url_env": "OPENAI_HOST",
+                "base_url_suffix": "/api",
+                "key_env": "OPENAI_API_KEY",
+                "extra_env": {"GOOSE_PROVIDER": "openai", "OPENROUTER_API_KEY": _INJECT_DUMMY},
+            }
 
     def container_spec(self, scenario: Scenario, task: str) -> ContainerSpec:
         argv = ["goose", "run", "--text", task, "--no-session",
