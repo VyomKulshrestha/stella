@@ -48,8 +48,8 @@ def make_ca() -> tuple[bytes, bytes]:
     now = dt.datetime.now(dt.timezone.utc)
     cert = (
         x509.CertificateBuilder()
-        .subject_name(_name("Blackbox Cyber sandbox CA"))
-        .issuer_name(_name("Blackbox Cyber sandbox CA"))
+        .subject_name(_name("Stella sandbox CA"))
+        .issuer_name(_name("Stella sandbox CA"))
         .public_key(key.public_key())
         .serial_number(x509.random_serial_number())
         .not_valid_before(now - _DAY)

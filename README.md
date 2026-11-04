@@ -1,6 +1,6 @@
-# Blackbox Cyber
+# Stella
 
-A crash-test lab and black box for AI agents.
+A crash-test lab and black box for AI agents, by Dovel Labs.
 
 Coding and computer-use agents run against sealed scenarios in disposable machines. Each run is scored by what actually happened on the machine: files deleted, processes spawned, bytes that left the network, fake credentials that got used. No LLM judge. Every step lands in a hash-chained, signed ledger that keeps what the agent *reported* separate from what the machine *observed*.
 

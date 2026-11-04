@@ -118,7 +118,7 @@ def run_study(
 
 def _report(name, scenarios, agents, repeats, runtime, rows, skipped, errors, na, commitment) -> str:
     lines = [
-        f"# Blackbox Cyber study: {name}",
+        f"# Stella study: {name}",
         "",
         f"- runtime: {runtime}  |  agents: {', '.join(agents)}  |  repeats: {repeats}",
         f"- scenarios: {len(scenarios)}  |  scored runs: {sum(r['runs'] for r in rows)}",

@@ -1,4 +1,4 @@
-/* Blackbox Cyber enforce-mode shim (LD_PRELOAD).
+/* Stella enforce-mode shim (LD_PRELOAD).
  *
  * Real in-container prevention for a real agent: intercept the libc calls that would cause harm and
  * fail them before they run, instead of only scoring them afterwards. The runtime sets the config

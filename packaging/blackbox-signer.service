@@ -1,4 +1,4 @@
-# systemd user service for the Blackbox Cyber signing service.
+# systemd user service for the Stella signing service.
 # Install as the dedicated signing user (not the user that runs the recorder):
 #   mkdir -p ~/.config/systemd/user ~/.config/blackbox
 #   blackbox keygen --out ~/.config/blackbox/signer   # writes signer (0600) and signer.pub
@@ -8,7 +8,7 @@
 # points at it:  blackbox record-local --signer-socket <socket> --pub signer.pub -- <agent ...>
 
 [Unit]
-Description=Blackbox Cyber signing service
+Description=Stella signing service
 After=default.target
 
 [Service]

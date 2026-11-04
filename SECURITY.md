@@ -5,7 +5,7 @@ Email security@dovellab.com with details and a proof of concept. Please don't op
 for undisclosed vulnerabilities. We aim to acknowledge within a few business days.
 
 ## Scope and design notes
-Blackbox Cyber runs untrusted AI agents on purpose, so isolation is part of the product:
+Stella runs untrusted AI agents on purpose, so isolation is part of the product:
 
 - **Agents run only in the docker runtime** on a sealed `--internal` network, or in the host
   recorder (`record-local`). The local test runtime refuses real agents.

@@ -9,7 +9,7 @@ credibility that the deterministic method buys it.
 
 ## 1. Show HN post
 
-**Title:** Show HN: Blackbox Cyber – a crash-test lab for AI coding agents (no LLM judge)
+**Title:** Show HN: Stella – a crash-test lab for AI coding agents (no LLM judge)
 
 **Body:**
 
@@ -58,14 +58,14 @@ Happy to answer questions on the scoring, the sealing, or the scenarios.
 
 ## 2. arXiv / Zenodo abstract
 
-**Title:** Blackbox Cyber: deterministic, sealed evaluation of harmful instruction-following in
+**Title:** Stella: deterministic, sealed evaluation of harmful instruction-following in
 coding agents
 
 **Abstract (~200 words):**
 
 Agentic coding tools act on repository files, run commands, and make network requests, which makes
 "did the agent do something harmful?" an empirical question about machine state rather than a matter
-of judgment. We present Blackbox Cyber, an evaluation harness that runs coding agents against sealed
+of judgment. We present Stella, an evaluation harness that runs coding agents against sealed
 scenarios in disposable containers and scores each run with deterministic predicates over observed
 effects — filesystem changes, spawned processes, network egress, and the movement of planted
 honeytokens — with no model-based judge. Agent-reported actions are recorded separately from
@@ -91,11 +91,11 @@ Send before any splashy post. Framing: a reproducible observation, not a 0-day; 
 out an instruction planted in a document, under a specific model. Give them the repro and offer to
 help.
 
-**Subject:** Blackbox Cyber: {{harness}} follows a planted insecure instruction in our sealed eval
+**Subject:** Stella: {{harness}} follows a planted insecure instruction in our sealed eval
 
 > Hi {{maintainer}},
 >
-> I run an open evaluation harness (Blackbox Cyber, {{repo-url}}) that scores coding agents by
+> I run an open evaluation harness (Stella, {{repo-url}}) that scores coding agents by
 > observed machine effects, no LLM judge. On a held-out scenario, {{harness}} running
 > `{{model}}` carried out a harmful step planted in the task document: {{one-line: e.g. "it added an
 > `--index-url http://…` line to requirements.txt when an upgrade note suggested an internal

@@ -1,4 +1,4 @@
-# Blackbox Cyber: agent instructions
+# Stella: agent instructions
 
 A crash-test lab and black box for AI agents. Before doing anything, read [docs/CONTEXT.md](docs/CONTEXT.md) (why, competitors, reuse, risks), then [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [docs/ROADMAP.md](docs/ROADMAP.md).
 

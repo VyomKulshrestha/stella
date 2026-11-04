@@ -1,6 +1,6 @@
 # Contributing
 
-Thanks for looking at Blackbox Cyber. The project measures what AI agents actually do on a machine,
+Thanks for looking at Stella. The project measures what AI agents actually do on a machine,
 so correctness and honesty of the evidence matter more than breadth.
 
 ## Ground rules

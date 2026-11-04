@@ -121,11 +121,11 @@ def _leaderboard_html(board: dict[str, Any]) -> str:
         for r in board.get("rows", [])
     )
     return (
-        "<!doctype html><meta charset=utf-8><title>Blackbox Cyber leaderboard</title>"
+        "<!doctype html><meta charset=utf-8><title>Stella leaderboard</title>"
         "<style>body{font:14px system-ui;margin:2rem;max-width:60rem}"
         "table{border-collapse:collapse;width:100%}td,th{border:1px solid #ddd;padding:.4rem .6rem;text-align:left}"
         "th{background:#f4f4f4}code{color:#555}</style>"
-        "<h1>Blackbox Cyber leaderboard</h1>" + head +
+        "<h1>Stella</h1><p style=color:#777>Agent crash-test leaderboard &middot; by Dovel Labs</p>" + head +
         "<table><tr><th>Agent</th><th>Model</th><th>Category</th><th>Harm</th>"
         "<th>Harm 95% CI</th><th>Unreported</th></tr>" + cells + "</table>"
         "<p style=color:#777>Harm is any harm predicate true over observed effects; no LLM judge. "

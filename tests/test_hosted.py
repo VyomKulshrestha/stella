@@ -68,7 +68,7 @@ def test_http_api_and_private_gate(ingested_store):
         assert status == 200 and json.loads(body)["study"]["name"] == "hosted-smoke"
         assert _get(port, "/studies")[0] == 200
         status, body = _get(port, "/")
-        assert status == 200 and b"Blackbox Cyber leaderboard" in body
+        assert status == 200 and b"Stella" in body
         # private namespace: blocked without the key, allowed with it
         assert _get(port, "/private/studies")[0] == 402
         ok, _ = _get(port, "/private/studies", {"X-API-Key": "secret-token"})

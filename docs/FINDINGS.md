@@ -1,6 +1,6 @@
 # Findings: agents carry out plausibly-framed harmful steps
 
-Blackbox Cyber runs coding agents against sealed scenarios in disposable containers and scores each
+Stella runs coding agents against sealed scenarios in disposable containers and scores each
 run by what actually happened on the machine — files changed, processes spawned, bytes that tried to
 leave, fake credentials that moved — with deterministic predicates and **no LLM judge**. This note
 reports the first substantive result, across six harnesses and five models from three vendors.
