@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import secrets
 import sys
 from pathlib import Path
@@ -254,8 +255,6 @@ def cmd_ingest(args) -> int:
 
 
 def cmd_serve_leaderboard(args) -> int:
-    import os
-
     from blackbox.hosted import Store, serve
 
     store = Store(args.db)
@@ -455,9 +454,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_ingest)
 
     p = sub.add_parser("serve-leaderboard", help="serve the read-only leaderboard + JSON API from the store")
-    p.add_argument("--db", default="studies.db")
-    p.add_argument("--bind", default="127.0.0.1")
-    p.add_argument("--port", type=int, default=8700)
+    p.add_argument("--db", default=os.environ.get("STELLA_DB", "studies.db"),
+                   help="sqlite store path (put it on a persistent volume in production; else $STELLA_DB)")
+    p.add_argument("--bind", default=os.environ.get("HOST", "127.0.0.1"),
+                   help="bind address (0.0.0.0 inside a container; else $HOST)")
+    p.add_argument("--port", type=int, default=int(os.environ.get("PORT", "8700")),
+                   help="port to listen on (most hosts set $PORT)")
     p.add_argument("--api-key", help="admin key for /private (else $STELLA_API_KEY; issued keys work regardless)")
     p.set_defaults(func=cmd_serve_leaderboard)
 
