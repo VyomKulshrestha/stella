@@ -1,0 +1,81 @@
+"""Billing: issued, revocable access keys and the /private gate that honours them.
+
+The store keeps only each key's SHA-256 hash, never the raw key. `issue_key` is the B2B/invoice
+path (random key, shown once); passing an explicit `raw` registers a deterministically derived key
+(what the self-serve webhook will do) and is idempotent on the hash.
+"""
+
+import http.client
+import threading
+
+from blackbox.hosted import Store, _hash_key, serve
+
+
+def test_issue_check_revoke(tmp_path):
+    store = Store(tmp_path / "b.db")
+    raw = store.issue_key("acme@example.com", plan="pro")
+    assert raw.startswith("stella_sk_")
+    # only the hash is stored -- the raw key appears in no column
+    row = store.db.execute("SELECT * FROM api_keys").fetchone()
+    assert raw not in tuple(row)
+    assert store.db.execute("SELECT COUNT(*) c FROM api_keys WHERE key_hash=?",
+                            (_hash_key(raw),)).fetchone()["c"] == 1
+
+    rec = store.check_key(raw)
+    assert rec and rec["customer"] == "acme@example.com" and rec["plan"] == "pro"
+    assert store.check_key("stella_sk_not-a-real-key") is None
+
+    assert store.revoke_key(raw) == 1
+    assert store.check_key(raw) is None
+    assert store.revoke_key(raw) == 0  # already revoked
+    store.close()
+
+
+def test_issue_is_idempotent_on_derived_key(tmp_path):
+    # the webhook mints a key derived from the order ref; replaying the event must not duplicate it
+    store = Store(tmp_path / "b.db")
+    derived = "stella_sk_derived-from-order-42"
+    store.issue_key("buyer@example.com", provider="polar", provider_ref="ord_42", raw=derived)
+    store.issue_key("buyer@example.com", provider="polar", provider_ref="ord_42", raw=derived)
+    assert len(store.list_keys()) == 1
+    # revoke by the order ref (what a refund webhook does)
+    assert store.revoke_key("ord_42") == 1
+    assert store.check_key(derived) is None
+    store.close()
+
+
+def test_list_keys_redacts_raw(tmp_path):
+    store = Store(tmp_path / "b.db")
+    raw = store.issue_key("c1")
+    rows = store.list_keys()
+    assert len(rows) == 1 and "key_hash" in rows[0]
+    # the full raw key is never in the listing (the short prefix hint is fine)
+    assert all(raw != v for v in rows[0].values())
+    store.close()
+
+
+def _get(port, path, headers=None):
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+    conn.request("GET", path, headers=headers or {})
+    resp = conn.getresponse()
+    resp.read()
+    conn.close()
+    return resp.status
+
+
+def test_private_gate_honours_issued_keys(tmp_path):
+    store = Store(tmp_path / "b.db")
+    raw = store.issue_key("buyer@example.com")
+    server = serve(store, port=0, api_key=None)  # no admin key: only issued keys open /private
+    port = server.server_address[1]
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        assert _get(port, "/private/studies") == 402                               # no key
+        assert _get(port, "/private/studies", {"X-API-Key": raw}) == 200           # issued key
+        assert _get(port, "/private/studies", {"X-API-Key": "wrong"}) == 402       # bad key
+        store.revoke_key(raw)
+        assert _get(port, "/private/studies", {"X-API-Key": raw}) == 402           # revoked key
+    finally:
+        server.shutdown()
+        server.server_close()
+    store.close()

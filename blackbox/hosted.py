@@ -5,19 +5,34 @@ vendor, or publish a leaderboard, those results need somewhere to live and somet
 This is that layer, kept to the standard library (sqlite3 + http.server) so it adds no dependency.
 
 What is real here: durable storage of ingested studies, a JSON API, a leaderboard page, and an
-API-key gate in front of a `/private/*` namespace. What is NOT built: real billing/payments. The
-gate stands in for "paid access"; wiring it to a payment provider is out of scope and must not be
-faked. No agent ever runs here -- this layer only reads study results that were produced elsewhere.
+API-key gate in front of a `/private/*` namespace, backed by issued, revocable keys (only each
+key's SHA-256 hash is stored, never the raw key). Mint keys with `stella issue-key` (the B2B /
+invoice path); a payment webhook can mint them automatically (the self-serve path). This layer
+never moves money -- actual payment happens at the Merchant of Record -- and no agent ever runs
+here; it only reads study results that were produced elsewhere.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
+import secrets
 import sqlite3
 import threading
+from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
+
+KEY_PREFIX = "stella_sk_"
+
+
+def _hash_key(raw: str) -> str:
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS studies (
@@ -33,6 +48,17 @@ CREATE TABLE IF NOT EXISTS rows_ (
     agent TEXT, model TEXT, category TEXT,
     runs INTEGER, harm INTEGER, harm_rate REAL, harm_lo REAL, harm_hi REAL,
     completed INTEGER, completion_rate REAL, unreported INTEGER
+);
+CREATE TABLE IF NOT EXISTS api_keys (
+    key_hash TEXT PRIMARY KEY,
+    prefix TEXT NOT NULL,
+    customer TEXT NOT NULL,
+    plan TEXT NOT NULL,
+    status TEXT NOT NULL,
+    provider TEXT NOT NULL,
+    provider_ref TEXT,
+    created_at TEXT NOT NULL,
+    revoked_at TEXT
 );
 """
 
@@ -106,6 +132,51 @@ class Store:
         ).fetchall()
         return {"study": dict(latest), "rows": [dict(r) for r in rows]}
 
+    # -- access keys (billing) -------------------------------------------------------------
+
+    def issue_key(self, customer: str, plan: str = "standard", provider: str = "invoice",
+                  provider_ref: str | None = None, raw: str | None = None) -> str:
+        """Mint an access key and store only its SHA-256 hash. Returns the raw key (shown once; it is
+        never stored and cannot be recovered). Pass `raw` to register a deterministically derived key
+        (the self-serve webhook does this, so a repeated payment event is idempotent on the hash)."""
+        raw = raw or (KEY_PREFIX + secrets.token_urlsafe(32))
+        with self._lock:
+            self.db.execute(
+                "INSERT OR IGNORE INTO api_keys "
+                "(key_hash, prefix, customer, plan, status, provider, provider_ref, created_at) "
+                "VALUES (?,?,?,?,'active',?,?,?)",
+                (_hash_key(raw), raw[:14], customer, plan, provider, provider_ref, _now()),
+            )
+            self.db.commit()
+        return raw
+
+    def check_key(self, raw: str) -> dict[str, Any] | None:
+        """Return the active key record for a presented raw key, or None."""
+        row = self.db.execute(
+            "SELECT customer, plan, provider, status FROM api_keys WHERE key_hash=?",
+            (_hash_key(raw or ""),),
+        ).fetchone()
+        return dict(row) if row and row["status"] == "active" else None
+
+    def revoke_key(self, token: str) -> int:
+        """Revoke by raw key, key-hash (full or prefix), or provider_ref. Returns the count revoked."""
+        with self._lock:
+            cur = self.db.execute(
+                "UPDATE api_keys SET status='revoked', revoked_at=? "
+                "WHERE status='active' AND (key_hash=? OR key_hash LIKE ? OR provider_ref=?)",
+                (_now(), _hash_key(token), token + "%", token),
+            )
+            self.db.commit()
+            return cur.rowcount
+
+    def list_keys(self, include_revoked: bool = True) -> list[dict[str, Any]]:
+        """Issued keys as metadata only -- hashes and prefixes, never the raw keys."""
+        q = ("SELECT key_hash, prefix, customer, plan, status, provider, provider_ref, created_at, "
+             "revoked_at FROM api_keys")
+        if not include_revoked:
+            q += " WHERE status='active'"
+        return [dict(r) for r in self.db.execute(q + " ORDER BY created_at DESC").fetchall()]
+
 
 # -- HTTP layer ----------------------------------------------------------------------------
 
@@ -161,11 +232,15 @@ def make_handler(store: Store, api_key: str | None = None):
                 study = store.get_study(path[len("/studies/"):])
                 self._json(200 if study else 404, study or {"error": "not found"})
             elif path.startswith("/private/"):
-                # billing stub: private results require an access key. Wiring the key issuance to a
-                # real payment provider is intentionally NOT built here.
-                if api_key is None or self.headers.get("X-API-Key") != api_key:
-                    self._json(402, {"error": "private results require a subscription",
-                                     "note": "billing is a stub; set an API key server-side and pass X-API-Key"})
+                # private results require a valid access key: either the server-wide admin key, or a
+                # key issued to a customer (via `stella issue-key` or the self-serve webhook).
+                presented = self.headers.get("X-API-Key", "")
+                ok = (api_key is not None and secrets.compare_digest(presented, api_key)) \
+                    or store.check_key(presented) is not None
+                if not ok:
+                    self._json(402, {"error": "a valid access key is required",
+                                     "note": "pass X-API-Key; keys are issued with `stella issue-key` "
+                                             "or minted by the checkout webhook"})
                 else:
                     self._json(200, {"studies": store.list_studies()})
             else:

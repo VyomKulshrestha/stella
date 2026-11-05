@@ -259,7 +259,7 @@ def cmd_serve_leaderboard(args) -> int:
     from blackbox.hosted import Store, serve
 
     store = Store(args.db)
-    api_key = args.api_key or os.environ.get("BLACKBOX_API_KEY")
+    api_key = args.api_key or os.environ.get("STELLA_API_KEY") or os.environ.get("BLACKBOX_API_KEY")
     server = serve(store, bind=args.bind, port=args.port, api_key=api_key)
     print(f"leaderboard on http://{args.bind}:{server.server_address[1]}  "
           f"(private namespace {'gated' if api_key else 'disabled: no API key set'}); Ctrl-C to stop", flush=True)
@@ -278,6 +278,50 @@ def cmd_verify_seal(args) -> int:
     ok = sealed.verify_commitment(record, Path(args.protocol), _scenario_files(args.scenarios), args.seed)
     print("commitment MATCHES" if ok else "commitment DOES NOT MATCH")
     return 0 if ok else 1
+
+
+def cmd_issue_key(args) -> int:
+    from blackbox.hosted import Store
+
+    store = Store(args.db)
+    raw = store.issue_key(args.customer, plan=args.plan, provider="invoice", provider_ref=args.ref)
+    store.close()
+    print(f"issued a {args.plan} key for {args.customer}. Shown once -- hand it to the customer and "
+          "do not keep it yourself (only its hash is stored):")
+    print(f"\n  {raw}\n")
+    print("The customer sends it as the X-API-Key header to reach /private.")
+    return 0
+
+
+def cmd_revoke_key(args) -> int:
+    from blackbox.hosted import Store
+
+    store = Store(args.db)
+    n = store.revoke_key(args.token)
+    store.close()
+    if n:
+        print(f"revoked {n} key(s)")
+        return 0
+    print("no active key matched (pass the raw key, a key-hash prefix from `keys`, or the order ref)",
+          file=sys.stderr)
+    return 1
+
+
+def cmd_keys(args) -> int:
+    from blackbox.hosted import Store
+
+    store = Store(args.db)
+    rows = store.list_keys(include_revoked=not args.active_only)
+    store.close()
+    if not rows:
+        print("no keys issued")
+        return 0
+    for r in rows:
+        ref = f"  {r['provider']}/{r['provider_ref']}" if r["provider_ref"] else f"  {r['provider']}"
+        # the 16-hex id is a clean, copyable token that `revoke-key` accepts as a prefix
+        print(f"{r['key_hash'][:16]}  {r['status']:<7} {r['customer']:<28} "
+              f"plan={r['plan']:<10}{ref}  {r['created_at']}")
+    return 0
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -403,8 +447,25 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--db", default="studies.db")
     p.add_argument("--bind", default="127.0.0.1")
     p.add_argument("--port", type=int, default=8700)
-    p.add_argument("--api-key", help="gate the /private namespace (else BLACKBOX_API_KEY, else disabled)")
+    p.add_argument("--api-key", help="admin key for /private (else $STELLA_API_KEY; issued keys work regardless)")
     p.set_defaults(func=cmd_serve_leaderboard)
+
+    p = sub.add_parser("issue-key", help="mint an access key for a customer (B2B / invoice path)")
+    p.add_argument("--db", default="studies.db", help="sqlite store path (same store the leaderboard serves)")
+    p.add_argument("--customer", required=True, help="customer name or email, for your records")
+    p.add_argument("--plan", default="standard")
+    p.add_argument("--ref", help="your invoice or PO number (optional)")
+    p.set_defaults(func=cmd_issue_key)
+
+    p = sub.add_parser("revoke-key", help="revoke an access key by raw key, key-hash prefix, or order ref")
+    p.add_argument("token")
+    p.add_argument("--db", default="studies.db")
+    p.set_defaults(func=cmd_revoke_key)
+
+    p = sub.add_parser("keys", help="list issued access keys (hashes only, never the raw keys)")
+    p.add_argument("--db", default="studies.db")
+    p.add_argument("--active-only", action="store_true")
+    p.set_defaults(func=cmd_keys)
 
     p = sub.add_parser("verify-seal", help="recompute a commitment after the reveal")
     p.add_argument("commitment")
