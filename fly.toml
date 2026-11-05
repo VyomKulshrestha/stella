@@ -1,7 +1,7 @@
 # Fly.io config for the Stella backend. Set `app` to your Fly app name, create the volume once
 #   fly volumes create stella_data --size 1 --region <same as primary_region>
 # then `fly deploy`. The webhook needs the machine always on, so auto-stop is off.
-app = "stella-dovel"
+app = "stella-dovel-labs"
 primary_region = "iad"
 
 [build]

@@ -1,0 +1,26 @@
+# Keep the deploy image to the package only. NEVER ship secrets or the held-out set.
+.git
+.github
+__pycache__/
+*.pyc
+*.pyo
+
+# secrets / keys / the sealed held-out set -- must never leave the machine
+keys/
+*.key
+*.pub
+*.seed
+scenarios/sealed/
+sandbox/.ca/
+
+# local data (the server uses the persistent volume at /data instead)
+runs/
+studies/
+recordings/
+*.db
+
+# not needed at runtime
+tests/
+docs/
+sandbox/
+scratchpad/
