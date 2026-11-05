@@ -79,3 +79,59 @@ def test_private_gate_honours_issued_keys(tmp_path):
         server.shutdown()
         server.server_close()
     store.close()
+
+
+def _post(port, path, body, headers=None):
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+    conn.request("POST", path, body=body, headers={"Content-Type": "application/json", **(headers or {})})
+    resp = conn.getresponse()
+    resp.read()
+    conn.close()
+    return resp.status
+
+
+def _get_body(port, path, headers=None):
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+    conn.request("GET", path, headers=headers or {})
+    resp = conn.getresponse()
+    body = resp.read()
+    conn.close()
+    return resp.status, body
+
+
+def test_webhook_issue_claim_refund(tmp_path):
+    import hashlib as _h
+    import hmac as _hm
+    import json as _json
+
+    from blackbox.billing import GenericHmacAdapter, derive_key
+
+    store = Store(tmp_path / "b.db")
+    secret, derive = "whsec_test", "derive-secret-test"
+    billing = {"adapter": GenericHmacAdapter(), "webhook_secret": secret, "derive_secret": derive}
+    server = serve(store, port=0, billing=billing)
+    port = server.server_address[1]
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+
+    def signed(payload):
+        body = _json.dumps(payload).encode()
+        return body, _hm.new(secret.encode(), body, _h.sha256).hexdigest()
+
+    try:
+        body, sig = signed({"event": "purchase", "order_id": "ord_9", "customer": "b@x.com", "plan": "pro"})
+        assert _post(port, "/webhook/generic", body, {"X-Signature": "bad"}) == 401     # bad signature
+        assert _post(port, "/webhook/generic", body, {"X-Signature": sig}) == 200       # minted
+        raw = derive_key(derive, "ord_9")
+        assert store.check_key(raw) and store.check_key(raw)["plan"] == "pro"
+        assert _post(port, "/webhook/generic", body, {"X-Signature": sig}) == 200       # replay
+        assert len(store.list_keys()) == 1                                              # idempotent
+        st, page = _get_body(port, "/claim?ref=ord_9")                                  # buyer claims it
+        assert st == 200 and raw.encode() in page
+        rbody, rsig = signed({"event": "refund", "order_id": "ord_9"})
+        assert _post(port, "/webhook/generic", rbody, {"X-Signature": rsig}) == 200     # refund
+        assert store.check_key(raw) is None                                             # revoked
+        assert _get_body(port, "/claim?ref=ord_9")[0] == 404
+    finally:
+        server.shutdown()
+        server.server_close()
+    store.close()

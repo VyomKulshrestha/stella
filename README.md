@@ -48,6 +48,22 @@ stella ingest studies/study-*/ --db studies.db
 stella serve-leaderboard --db studies.db --port 8700   # http://127.0.0.1:8700
 ```
 
+## Access & billing
+
+Private results (`/private/*`) need an access key. Keys are issued and revoked by the hosted store; only each key's SHA-256 hash is stored, never the raw key.
+
+- **B2B / invoicing (works today, no provider):**
+  ```bash
+  stella issue-key --db studies.db --customer acme@example.com --plan pro   # prints the key once
+  stella keys --db studies.db                                               # list (hashes only)
+  stella revoke-key --db studies.db <raw key | key-hash prefix | order ref>
+  ```
+- **Self-serve checkout (via a Merchant of Record):** Stella never handles cards. A Merchant of Record (Polar, Lemon Squeezy, Paddle) runs checkout and is the seller of record; on its signed webhook Stella mints a key, and revokes on refund. Point the MoR's webhook at `/webhook/<provider>` and its post-checkout redirect at `/claim?ref=<order-id>`, then run the leaderboard with the secrets in the environment:
+  ```bash
+  STELLA_WEBHOOK_SECRET=... STELLA_KEY_SECRET=... stella serve-leaderboard --db studies.db
+  ```
+  The provider-specific signature/parse lives in a `MoRAdapter` (`blackbox/billing.py`); `GenericHmacAdapter` is the reference (HMAC-SHA256 hex in `X-Signature`). Use a provider's **test** credentials only.
+
 ## Docs
 - [docs/CONTEXT.md](docs/CONTEXT.md): the business case, what already exists, what we reuse, risks and the kill criterion.
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): ledger and scenario formats, threat model, runtimes, sealing, scoring.

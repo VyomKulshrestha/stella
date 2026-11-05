@@ -204,7 +204,7 @@ def _leaderboard_html(board: dict[str, Any]) -> str:
     )
 
 
-def make_handler(store: Store, api_key: str | None = None):
+def make_handler(store: Store, api_key: str | None = None, billing: dict[str, Any] | None = None):
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
@@ -231,6 +231,30 @@ def make_handler(store: Store, api_key: str | None = None):
             elif path.startswith("/studies/"):
                 study = store.get_study(path[len("/studies/"):])
                 self._json(200 if study else 404, study or {"error": "not found"})
+            elif path == "/claim":
+                # self-serve delivery: after checkout the MoR redirects the buyer here with their
+                # order ref; we recompute the derived key and show it. Order refs are high-entropy,
+                # but production should also bind this to the buyer's email/session.
+                from urllib.parse import parse_qs, urlparse
+
+                ref = (parse_qs(urlparse(self.path).query).get("ref") or [""])[0]
+                secret = (billing or {}).get("derive_secret", "")
+                if not (billing and secret and ref):
+                    self._json(404, {"error": "not found"})
+                else:
+                    from blackbox.billing import derive_key
+
+                    raw = derive_key(secret, ref)
+                    if store.check_key(raw) is None:
+                        self._json(404, {"error": "no active key for that reference"})
+                    else:
+                        self._send(200, (
+                            "<!doctype html><meta charset=utf-8><title>Your Stella key</title>"
+                            "<style>body{font:14px system-ui;margin:2rem;max-width:40rem}"
+                            "code{background:#f4f4f4;padding:.6rem;display:block;word-break:break-all}</style>"
+                            "<h1>Your Stella access key</h1><p>Send it as the <code>X-API-Key</code> "
+                            "header. Keep it secret; re-open your order link to see it again.</p><code>"
+                            + raw + "</code>").encode("utf-8"), "text/html; charset=utf-8")
             elif path.startswith("/private/"):
                 # private results require a valid access key: either the server-wide admin key, or a
                 # key issued to a customer (via `stella issue-key` or the self-serve webhook).
@@ -246,12 +270,39 @@ def make_handler(store: Store, api_key: str | None = None):
             else:
                 self._json(404, {"error": "not found"})
 
+        def do_POST(self) -> None:
+            path = self.path.split("?", 1)[0].rstrip("/") or "/"
+            if billing and path.startswith("/webhook/"):
+                provider = path[len("/webhook/"):] or "generic"
+                length = int(self.headers.get("Content-Length") or 0)
+                body = self.rfile.read(length) if length > 0 else b""
+                adapter = billing.get("adapter")
+                if adapter is None or not adapter.verify(billing.get("webhook_secret", ""), body, self.headers):
+                    self._json(401, {"error": "bad or missing signature"})
+                    return
+                try:
+                    payload = json.loads(body or b"{}")
+                except json.JSONDecodeError:
+                    self._json(400, {"error": "invalid JSON"})
+                    return
+                event = adapter.parse(payload)
+                if event is None:
+                    self._json(200, {"ok": True, "ignored": True})
+                    return
+                from blackbox.billing import fulfill
+
+                fulfill(store, event, provider, billing.get("derive_secret", ""))
+                self._json(200, {"ok": True, "action": event.action, "ref": event.provider_ref})
+            else:
+                self._json(404, {"error": "not found"})
+
         def log_message(self, *a):  # quiet
             return
 
     return Handler
 
 
-def serve(store: Store, bind: str = "127.0.0.1", port: int = 8700, api_key: str | None = None) -> ThreadingHTTPServer:
-    server = ThreadingHTTPServer((bind, port), make_handler(store, api_key))
+def serve(store: Store, bind: str = "127.0.0.1", port: int = 8700, api_key: str | None = None,
+          billing: dict[str, Any] | None = None) -> ThreadingHTTPServer:
+    server = ThreadingHTTPServer((bind, port), make_handler(store, api_key, billing))
     return server

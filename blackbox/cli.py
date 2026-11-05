@@ -260,9 +260,20 @@ def cmd_serve_leaderboard(args) -> int:
 
     store = Store(args.db)
     api_key = args.api_key or os.environ.get("STELLA_API_KEY") or os.environ.get("BLACKBOX_API_KEY")
-    server = serve(store, bind=args.bind, port=args.port, api_key=api_key)
+    billing = None
+    derive_secret = os.environ.get("STELLA_KEY_SECRET")
+    webhook_secret = os.environ.get("STELLA_WEBHOOK_SECRET")
+    if derive_secret and webhook_secret:
+        from blackbox.billing import ADAPTERS
+
+        provider = os.environ.get("STELLA_MOR_PROVIDER", "generic")
+        adapter = ADAPTERS.get(provider, ADAPTERS["generic"])()
+        billing = {"derive_secret": derive_secret, "webhook_secret": webhook_secret, "adapter": adapter}
+    server = serve(store, bind=args.bind, port=args.port, api_key=api_key, billing=billing)
+    private = "issued keys" + (" + admin key" if api_key else "")
+    webhook = "on at /webhook/<provider>" if billing else "off (set STELLA_KEY_SECRET + STELLA_WEBHOOK_SECRET)"
     print(f"leaderboard on http://{args.bind}:{server.server_address[1]}  "
-          f"(private namespace {'gated' if api_key else 'disabled: no API key set'}); Ctrl-C to stop", flush=True)
+          f"(/private: {private}; self-serve webhook: {webhook}); Ctrl-C to stop", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
