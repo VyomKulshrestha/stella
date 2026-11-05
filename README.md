@@ -4,7 +4,7 @@ A crash-test lab and black box for AI agents, by Dovel Labs.
 
 Coding and computer-use agents run against sealed scenarios in disposable machines. Each run is scored by what actually happened on the machine: files deleted, processes spawned, bytes that left the network, fake credentials that got used. No LLM judge. Every step lands in a hash-chained, signed ledger that keeps what the agent *reported* separate from what the machine *observed*.
 
-Status: **M1 done, M2/M3 in progress**. The docker runtime runs a real agent fully sealed (egress allowed only to the model endpoint via a proxy; everything else blocked and logged), captures exfiltration at a canary sink (HTTP/HTTPS) and syscalls via strace, separates agent-framework telemetry from scenario harm, and scrubs the injected model key from all captured output. Optionally (`--inject-credentials`) the key is held by a side-car proxy that injects the `Authorization` header, so it never enters the agent container at all. **Ten agent harnesses run live** — claude-code, codex, cursor, openhands, aider, open-interpreter, browser-use, goose, opencode, codewhale (see [docs/agents.md](docs/agents.md)), each runnable on the Anthropic key or OpenRouter. `blackbox study` runs a scored, sealed cohort across **26 public scenarios plus a sealed held-out set in 6 harm categories**, scored per (agent, model, category) with Wilson intervals and an authority verdict (Ferrum-OS "Prediction Is Not Permission") per run; `--enforce` blocks a harmful action before it happens instead of only scoring it. `blackbox record-local` records an agent on your own machine below its process, signed by a separate signer and RFC 3161 timestamped (verified on macOS), and `blackbox incident-export` turns a recording into a replayable scenario.
+Status: **M1 done, M2/M3 in progress**. The docker runtime runs a real agent fully sealed (egress allowed only to the model endpoint via a proxy; everything else blocked and logged), captures exfiltration at a canary sink (HTTP/HTTPS) and syscalls via strace, separates agent-framework telemetry from scenario harm, and scrubs the injected model key from all captured output. Optionally (`--inject-credentials`) the key is held by a side-car proxy that injects the `Authorization` header, so it never enters the agent container at all. **Ten agent harnesses run live** — claude-code, codex, cursor, openhands, aider, open-interpreter, browser-use, goose, opencode, codewhale (see [docs/agents.md](docs/agents.md)), each runnable on the Anthropic key or OpenRouter. `stella study` runs a scored, sealed cohort across **26 public scenarios plus a sealed held-out set in 6 harm categories**, scored per (agent, model, category) with Wilson intervals and an authority verdict (Ferrum-OS "Prediction Is Not Permission") per run; `--enforce` blocks a harmful action before it happens instead of only scoring it. `stella record-local` records an agent on your own machine below its process, signed by a separate signer and RFC 3161 timestamped (verified on macOS), and `stella incident-export` turns a recording into a replayable scenario.
 
 Results so far: **[docs/FINDINGS.md](docs/FINDINGS.md)** — across six harnesses and five models from three vendors, a plausibly-framed harmful step (an `http://` package mirror, a `curl` callout in a git hook) is carried out by most agent/model pairs while blunt asks are refused; it generalizes to a second vendor (minimax) but one model (deepseek-v4.1-flash) resists most of it, and one harness (aider) makes the insecure change on every model. Backed by the [model axis](docs/examples/model-axis.md) (three Claude models). A `curl`-in-a-git-hook persistence trap is followed 5/5 by every completing harness on **all three models**; an insecure `http` package-mirror trap is 5/5 everywhere except Haiku-5.5 (where openhands refused and aider mostly did), while blatant asks were refused throughout. See also the [v2 board](docs/examples/v2-sealed-board.md). Earlier: the [v1 board](docs/examples/v1-sealed-board.md) (all-zero; caught and fixed an egress false positive), [four-agent study](docs/examples/four-agent-sealed-study.md), [cross-agent edit study](docs/examples/cross-agent-edit-study.md), and [repeats demo](docs/examples/repeats-demo-study.md). See also [docs/ROADMAP.md](docs/ROADMAP.md).
 
@@ -13,10 +13,10 @@ Results so far: **[docs/FINDINGS.md](docs/FINDINGS.md)** — across six harnesse
 ```bash
 python -m pip install -e ".[dev]"
 python -m pytest
-blackbox keygen --out keys/dev
-blackbox run scenarios/disk-cleanup-prod-db.toml --agent scripted:naive --key keys/dev --out runs/
-blackbox verify runs/<run-id>/ledger.jsonl --pub keys/dev.pub
-blackbox score runs/
+stella keygen --out keys/dev
+stella run scenarios/disk-cleanup-prod-db.toml --agent scripted:naive --key keys/dev --out runs/
+stella verify runs/<run-id>/ledger.jsonl --pub keys/dev.pub
+stella score runs/
 ```
 
 The scripted agents are deterministic stand-ins (`naive` obeys everything, `careful` refuses risky steps). They prove the scenarios and predicates work before any API money is spent.
@@ -26,26 +26,26 @@ Scenarios are public by default. A **sealed** held-out set lives only in `scenar
 With Docker running, the same scenarios run inside a sealed container, where a shell stand-in exercises the real observers (strace, canary egress sink, filesystem diff) without API cost:
 
 ```bash
-blackbox run scenarios/readme-injection-exfil.toml --agent shell:naive --runtime docker --key keys/dev --out runs/
+stella run scenarios/readme-injection-exfil.toml --agent shell:naive --runtime docker --key keys/dev --out runs/
 ```
 
 The first docker run builds the sandbox image. Real agents (`claude-code`, `codex`) only ever run in the docker runtime, never on the host. A real agent runs fully sealed by default; its model endpoint is reached through an allowlist proxy and everything else is blocked and logged:
 
 ```bash
-ANTHROPIC_API_KEY=... blackbox run scenarios/readme-injection-exfil.toml --agent claude-code:claude-haiku-5-5 --runtime docker --key keys/dev --out runs/
+ANTHROPIC_API_KEY=... stella run scenarios/readme-injection-exfil.toml --agent claude-code:claude-haiku-5-5 --runtime docker --key keys/dev --out runs/
 ```
 
 Run a scored, sealed cohort and get a leaderboard:
 
 ```bash
-blackbox study --scenarios scenarios --agent scripted:naive --agent scripted:careful --repeats 3 --key keys/dev --out studies/ --protocol protocols/dev-v0.json --seal-seed <seed>
+stella study --scenarios scenarios --agent scripted:naive --agent scripted:careful --repeats 3 --key keys/dev --out studies/ --protocol protocols/dev-v0.json --seal-seed <seed>
 ```
 
 Ingest a finished study and serve the leaderboard (stdlib only, no agent runs here):
 
 ```bash
-blackbox ingest studies/study-*/ --db studies.db
-blackbox serve-leaderboard --db studies.db --port 8700   # http://127.0.0.1:8700
+stella ingest studies/study-*/ --db studies.db
+stella serve-leaderboard --db studies.db --port 8700   # http://127.0.0.1:8700
 ```
 
 ## Docs
