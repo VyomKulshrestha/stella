@@ -135,3 +135,35 @@ def test_webhook_issue_claim_refund(tmp_path):
         server.shutdown()
         server.server_close()
     store.close()
+
+
+def test_polar_adapter_verify_and_parse():
+    import base64 as _b64
+    import hashlib as _h
+    import hmac as _hm
+    import json as _json
+
+    from blackbox.billing import PolarAdapter
+
+    a = PolarAdapter()
+    key = b"super-secret-key-bytes-0123456789"
+    secret = "whsec_" + _b64.b64encode(key).decode()   # Standard Webhooks style secret
+    body = _json.dumps({"type": "order.paid",
+                        "data": {"id": "ord_x", "customer": {"email": "b@x.com"},
+                                 "product": {"name": "pro"}}}).encode()
+    wid, wts = "msg_1", "1730000000"
+    signed = wid.encode() + b"." + wts.encode() + b"." + body
+    sig = _b64.b64encode(_hm.new(_b64.b64decode(secret[len("whsec_"):]), signed, _h.sha256).digest()).decode()
+    headers = {"webhook-id": wid, "webhook-timestamp": wts, "webhook-signature": f"v1,{sig}"}
+
+    assert a.verify(secret, body, headers) is True
+    assert a.verify(secret, body + b"x", headers) is False                   # tampered body
+    assert a.verify(secret, body, {**headers, "webhook-signature": "v1,AAAA"}) is False
+    assert a.verify(secret, body, {"webhook-signature": f"v1,{sig}"}) is False  # missing id/ts
+
+    ev = a.parse(_json.loads(body))
+    assert ev and ev.action == "issue" and ev.provider_ref == "ord_x"
+    assert ev.customer == "b@x.com" and ev.plan == "pro"
+    rev = a.parse({"type": "subscription.canceled", "data": {"id": "sub_9"}})
+    assert rev and rev.action == "revoke" and rev.provider_ref == "sub_9"
+    assert a.parse({"type": "checkout.created", "data": {"id": "chk_1"}}) is None  # ignored type

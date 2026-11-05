@@ -83,7 +83,66 @@ class GenericHmacAdapter(MoRAdapter):
         return None
 
 
-ADAPTERS: dict[str, type[MoRAdapter]] = {"generic": GenericHmacAdapter}
+class PolarAdapter(MoRAdapter):
+    """Polar (polar.sh), which signs with the Standard Webhooks scheme:
+
+        webhook-id, webhook-timestamp, webhook-signature: "v1,<base64>" (space-separated, 1+)
+        signature = base64( HMAC-SHA256(key, f"{id}.{timestamp}.{raw_body}") )
+
+    Polar is inconsistent about how the dashboard secret maps to `key` -- it changed derivation on
+    2026-09-08, and generic Standard-Webhooks libraries fail on it -- so we accept a signature that
+    matches under ANY of the plausible keys (full secret as UTF-8; the part after `whsec_` as UTF-8;
+    that part base64-decoded), exactly as Polar's own SDK tolerates both. Always verify the RAW body.
+    """
+
+    name = "polar"
+    PURCHASE = {"order.paid", "order.created", "subscription.active", "subscription.created"}
+    REFUND = {"order.refunded", "subscription.canceled", "subscription.cancelled", "subscription.revoked"}
+
+    def _candidate_keys(self, secret: str) -> list[bytes]:
+        rest = secret[len("whsec_"):] if secret.startswith("whsec_") else secret
+        keys = [secret.encode("utf-8"), rest.encode("utf-8")]
+        try:
+            keys.append(base64.b64decode(rest + "=" * (-len(rest) % 4)))
+        except Exception:
+            pass
+        return keys
+
+    def verify(self, secret: str, body: bytes, headers) -> bool:
+        if not secret:
+            return False
+        wid = headers.get("webhook-id") or ""
+        wts = headers.get("webhook-timestamp") or ""
+        raw_sigs = (headers.get("webhook-signature") or "").split()
+        if not (wid and wts and raw_sigs):
+            return False
+        signed = wid.encode("utf-8") + b"." + wts.encode("utf-8") + b"." + body
+        tokens = [s.split(",", 1)[1] if "," in s else s for s in raw_sigs]
+        for key in self._candidate_keys(secret):
+            expected = base64.b64encode(hmac.new(key, signed, hashlib.sha256).digest()).decode("ascii")
+            if any(hmac.compare_digest(expected, t) for t in tokens):
+                return True
+        return False
+
+    def parse(self, payload: dict) -> FulfillmentEvent | None:
+        typ = str(payload.get("type", "")).lower()
+        data = payload.get("data") or {}
+        ref = str(data.get("id") or data.get("order_id") or data.get("subscription_id") or "").strip()
+        if not ref:
+            return None
+        cust = data.get("customer") or {}
+        customer = (cust.get("email") if isinstance(cust, dict) else "") \
+            or str(data.get("customer_email") or data.get("user_email") or "")
+        prod = data.get("product") or {}
+        plan = str(prod["name"]) if isinstance(prod, dict) and prod.get("name") else "standard"
+        if typ in self.PURCHASE:
+            return FulfillmentEvent("issue", ref, str(customer), plan)
+        if typ in self.REFUND:
+            return FulfillmentEvent("revoke", ref)
+        return None
+
+
+ADAPTERS: dict[str, type[MoRAdapter]] = {"generic": GenericHmacAdapter, "polar": PolarAdapter}
 
 
 def fulfill(store, event: FulfillmentEvent, provider: str, derive_secret: str) -> str | None:
