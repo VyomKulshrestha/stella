@@ -26,9 +26,11 @@ from blackbox.hosted import KEY_PREFIX
 @dataclass
 class FulfillmentEvent:
     action: str            # "issue" | "revoke"
-    provider_ref: str      # the MoR's order / subscription id (idempotency + the revoke handle)
+    provider_ref: str      # the id the revoke/refund event will carry (subscription or order id)
     customer: str = ""
     plan: str = "standard"
+    claim_ref: str = ""    # the id the buyer's post-checkout redirect carries (the key is derived
+    #                        from this so /claim can recompute it); defaults to provider_ref.
 
 
 def derive_key(secret: str, provider_ref: str) -> str:
@@ -96,8 +98,11 @@ class PolarAdapter(MoRAdapter):
     """
 
     name = "polar"
-    PURCHASE = {"order.paid", "order.created", "subscription.active", "subscription.created"}
-    REFUND = {"order.refunded", "subscription.canceled", "subscription.cancelled", "subscription.revoked"}
+    # Issue on the payment (order.paid carries both the checkout id and, for a subscription, the
+    # subscription id). Revoke on refund or subscription end. We deliberately do NOT issue on
+    # subscription.active, so every issue has a checkout id to derive/claim the key from.
+    ISSUE = {"order.paid", "order.created"}
+    REVOKE = {"order.refunded", "subscription.canceled", "subscription.cancelled", "subscription.revoked"}
 
     def _candidate_keys(self, secret: str) -> list[bytes]:
         rest = secret[len("whsec_"):] if secret.startswith("whsec_") else secret
@@ -127,18 +132,21 @@ class PolarAdapter(MoRAdapter):
     def parse(self, payload: dict) -> FulfillmentEvent | None:
         typ = str(payload.get("type", "")).lower()
         data = payload.get("data") or {}
-        ref = str(data.get("id") or data.get("order_id") or data.get("subscription_id") or "").strip()
-        if not ref:
-            return None
-        cust = data.get("customer") or {}
-        customer = (cust.get("email") if isinstance(cust, dict) else "") \
-            or str(data.get("customer_email") or data.get("user_email") or "")
-        prod = data.get("product") or {}
-        plan = str(prod["name"]) if isinstance(prod, dict) and prod.get("name") else "standard"
-        if typ in self.PURCHASE:
-            return FulfillmentEvent("issue", ref, str(customer), plan)
-        if typ in self.REFUND:
-            return FulfillmentEvent("revoke", ref)
+        # the handle a later refund/cancel will carry: the subscription id for a subscription,
+        # otherwise the order id. Both issue and revoke resolve to the same value here.
+        revoke_ref = str(data.get("subscription_id") or data.get("id") or "").strip()
+        if typ in self.ISSUE:
+            claim_ref = str(data.get("checkout_id") or revoke_ref).strip()
+            if not (claim_ref and revoke_ref):
+                return None
+            cust = data.get("customer") or {}
+            customer = (cust.get("email") if isinstance(cust, dict) else "") \
+                or str(data.get("customer_email") or "")
+            prod = data.get("product") or {}
+            plan = str(prod["name"]) if isinstance(prod, dict) and prod.get("name") else "standard"
+            return FulfillmentEvent("issue", revoke_ref, str(customer), plan, claim_ref=claim_ref)
+        if typ in self.REVOKE:
+            return FulfillmentEvent("revoke", revoke_ref) if revoke_ref else None
         return None
 
 
@@ -148,7 +156,7 @@ ADAPTERS: dict[str, type[MoRAdapter]] = {"generic": GenericHmacAdapter, "polar":
 def fulfill(store, event: FulfillmentEvent, provider: str, derive_secret: str) -> str | None:
     """Apply a parsed event to the store. Returns the issued raw key on an issue, else None."""
     if event.action == "issue":
-        raw = derive_key(derive_secret, event.provider_ref)
+        raw = derive_key(derive_secret, event.claim_ref or event.provider_ref)
         store.issue_key(event.customer or "self-serve", plan=event.plan, provider=provider,
                         provider_ref=event.provider_ref, raw=raw)
         return raw

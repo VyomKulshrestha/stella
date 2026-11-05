@@ -149,21 +149,66 @@ def test_polar_adapter_verify_and_parse():
     key = b"super-secret-key-bytes-0123456789"
     secret = "whsec_" + _b64.b64encode(key).decode()   # Standard Webhooks style secret
     body = _json.dumps({"type": "order.paid",
-                        "data": {"id": "ord_x", "customer": {"email": "b@x.com"},
-                                 "product": {"name": "pro"}}}).encode()
+                        "data": {"id": "ord_x", "checkout_id": "chk_1", "subscription_id": "sub_9",
+                                 "customer": {"email": "b@x.com"}, "product": {"name": "pro"}}}).encode()
     wid, wts = "msg_1", "1730000000"
     signed = wid.encode() + b"." + wts.encode() + b"." + body
     sig = _b64.b64encode(_hm.new(_b64.b64decode(secret[len("whsec_"):]), signed, _h.sha256).digest()).decode()
     headers = {"webhook-id": wid, "webhook-timestamp": wts, "webhook-signature": f"v1,{sig}"}
 
     assert a.verify(secret, body, headers) is True
-    assert a.verify(secret, body + b"x", headers) is False                   # tampered body
+    assert a.verify(secret, body + b"x", headers) is False                      # tampered body
     assert a.verify(secret, body, {**headers, "webhook-signature": "v1,AAAA"}) is False
-    assert a.verify(secret, body, {"webhook-signature": f"v1,{sig}"}) is False  # missing id/ts
+    assert a.verify(secret, body, {"webhook-signature": f"v1,{sig}"}) is False   # missing id/ts
 
     ev = a.parse(_json.loads(body))
-    assert ev and ev.action == "issue" and ev.provider_ref == "ord_x"
+    # the revoke handle is the subscription id; the key is derived from the checkout id
+    assert ev and ev.action == "issue" and ev.provider_ref == "sub_9" and ev.claim_ref == "chk_1"
     assert ev.customer == "b@x.com" and ev.plan == "pro"
     rev = a.parse({"type": "subscription.canceled", "data": {"id": "sub_9"}})
     assert rev and rev.action == "revoke" and rev.provider_ref == "sub_9"
-    assert a.parse({"type": "checkout.created", "data": {"id": "chk_1"}}) is None  # ignored type
+    assert a.parse({"type": "subscription.active", "data": {"id": "sub_9"}}) is None   # not an issue trigger
+    assert a.parse({"type": "checkout.created", "data": {"id": "chk_1"}}) is None      # ignored type
+
+
+def test_polar_webhook_mint_claim_revoke(tmp_path):
+    import base64 as _b64
+    import hashlib as _h
+    import hmac as _hm
+    import json as _json
+
+    from blackbox.billing import PolarAdapter, derive_key
+
+    store = Store(tmp_path / "b.db")
+    wh_key = b"polar-webhook-key-abcdefghijklmnop"
+    secret = "whsec_" + _b64.b64encode(wh_key).decode()
+    derive = "derive-secret-test"
+    server = serve(store, port=0,
+                   billing={"adapter": PolarAdapter(), "webhook_secret": secret, "derive_secret": derive})
+    port = server.server_address[1]
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+
+    def post_signed(payload):
+        body = _json.dumps(payload).encode()
+        wid, wts = "msg_x", "1730000000"
+        signed = wid.encode() + b"." + wts.encode() + b"." + body
+        sig = _b64.b64encode(_hm.new(_b64.b64decode(secret[len("whsec_"):]), signed, _h.sha256).digest()).decode()
+        return _post(port, "/webhook/polar", body,
+                     {"webhook-id": wid, "webhook-timestamp": wts, "webhook-signature": f"v1,{sig}"})
+
+    try:
+        # payment mints a key derived from the checkout id, revocable by the subscription id
+        assert post_signed({"type": "order.paid", "data": {
+            "id": "ord_1", "checkout_id": "chk_1", "subscription_id": "sub_9",
+            "customer": {"email": "b@x.com"}, "product": {"name": "pro"}}}) == 200
+        key = derive_key(derive, "chk_1")
+        assert store.check_key(key) and store.check_key(key)["plan"] == "pro"
+        st, page = _get_body(port, "/claim?checkout_id=chk_1")     # buyer's post-checkout redirect
+        assert st == 200 and key.encode() in page
+        assert post_signed({"type": "subscription.canceled", "data": {"id": "sub_9"}}) == 200
+        assert store.check_key(key) is None                        # access revoked
+        assert _get_body(port, "/claim?checkout_id=chk_1")[0] == 404
+    finally:
+        server.shutdown()
+        server.server_close()
+    store.close()

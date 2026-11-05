@@ -237,7 +237,8 @@ def make_handler(store: Store, api_key: str | None = None, billing: dict[str, An
                 # but production should also bind this to the buyer's email/session.
                 from urllib.parse import parse_qs, urlparse
 
-                ref = (parse_qs(urlparse(self.path).query).get("ref") or [""])[0]
+                q = parse_qs(urlparse(self.path).query)
+                ref = (q.get("checkout_id") or q.get("ref") or [""])[0]
                 secret = (billing or {}).get("derive_secret", "")
                 if not (billing and secret and ref):
                     self._json(404, {"error": "not found"})
