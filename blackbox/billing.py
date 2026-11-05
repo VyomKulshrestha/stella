@@ -156,13 +156,15 @@ class PolarAdapter(MoRAdapter):
 ADAPTERS: dict[str, type[MoRAdapter]] = {"generic": GenericHmacAdapter, "polar": PolarAdapter}
 
 
-def fulfill(store, event: FulfillmentEvent, provider: str, derive_secret: str) -> str | None:
-    """Apply a parsed event to the store. Returns the issued raw key on an issue, else None."""
+def fulfill(store, event: FulfillmentEvent, provider: str, derive_secret: str) -> dict:
+    """Apply a parsed event to the store. Returns a small outcome dict (for logging and the webhook
+    response) -- never the raw key, so it is not echoed back over the webhook channel."""
     if event.action == "issue":
         raw = derive_key(derive_secret, event.claim_ref or event.provider_ref)
         store.issue_key(event.customer or "self-serve", plan=event.plan, provider=provider,
                         provider_ref=event.provider_ref, raw=raw)
-        return raw
+        return {"action": "issue", "ref": event.provider_ref}
     if event.action == "revoke":
-        store.revoke_key(event.provider_ref)
-    return None
+        revoked = store.revoke_key(event.provider_ref)
+        return {"action": "revoke", "ref": event.provider_ref, "revoked": revoked}
+    return {"action": event.action}

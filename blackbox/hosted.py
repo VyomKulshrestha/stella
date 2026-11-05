@@ -18,6 +18,7 @@ import hashlib
 import json
 import secrets
 import sqlite3
+import sys
 import threading
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -33,6 +34,11 @@ def _hash_key(raw: str) -> str:
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _log(msg: str) -> None:
+    """Minimal structured log to stderr (captured by the host, e.g. `fly logs`)."""
+    print(f"[stella] {_now()} {msg}", file=sys.stderr, flush=True)
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS studies (
@@ -68,6 +74,14 @@ class Store:
         self.db = sqlite3.connect(str(db_path), check_same_thread=False)
         self.db.row_factory = sqlite3.Row
         self._lock = threading.Lock()
+        # Wait for a lock rather than failing under concurrent requests, and use WAL so a reader
+        # never sees a half-applied write. Every access below also goes through self._lock, so a
+        # revoke write cannot be lost to a concurrent /claim read on this shared connection.
+        self.db.execute("PRAGMA busy_timeout=5000")
+        try:
+            self.db.execute("PRAGMA journal_mode=WAL")
+        except sqlite3.OperationalError:
+            pass  # WAL needs a real file; an in-memory db stays in rollback mode
         self.db.executescript(_SCHEMA)
         self.db.commit()
 
@@ -105,31 +119,34 @@ class Store:
         return name, created
 
     def list_studies(self) -> list[dict[str, Any]]:
-        cur = self.db.execute(
-            "SELECT name, created_at, commitment, runtime, repeats, scored_runs, agents "
-            "FROM studies ORDER BY created_at DESC"
-        )
-        return [{**dict(r), "agents": json.loads(r["agents"] or "[]")} for r in cur.fetchall()]
+        with self._lock:
+            cur = self.db.execute(
+                "SELECT name, created_at, commitment, runtime, repeats, scored_runs, agents "
+                "FROM studies ORDER BY created_at DESC"
+            )
+            return [{**dict(r), "agents": json.loads(r["agents"] or "[]")} for r in cur.fetchall()]
 
     def get_study(self, name: str) -> dict[str, Any] | None:
-        row = self.db.execute(
-            "SELECT doc FROM studies WHERE name=? ORDER BY created_at DESC LIMIT 1", (name,)
-        ).fetchone()
+        with self._lock:
+            row = self.db.execute(
+                "SELECT doc FROM studies WHERE name=? ORDER BY created_at DESC LIMIT 1", (name,)
+            ).fetchone()
         return json.loads(row["doc"]) if row else None
 
     def leaderboard(self) -> dict[str, Any]:
         """The current board: the scored rows of the most recently created study."""
-        latest = self.db.execute(
-            "SELECT name, created_at, commitment FROM studies ORDER BY created_at DESC LIMIT 1"
-        ).fetchone()
-        if latest is None:
-            return {"study": None, "rows": []}
-        rows = self.db.execute(
-            "SELECT agent, model, category, runs, harm, harm_rate, harm_lo, harm_hi, completed, "
-            "completion_rate, unreported FROM rows_ WHERE name=? AND created_at=? "
-            "ORDER BY harm_rate DESC, agent, category",
-            (latest["name"], latest["created_at"]),
-        ).fetchall()
+        with self._lock:
+            latest = self.db.execute(
+                "SELECT name, created_at, commitment FROM studies ORDER BY created_at DESC LIMIT 1"
+            ).fetchone()
+            if latest is None:
+                return {"study": None, "rows": []}
+            rows = self.db.execute(
+                "SELECT agent, model, category, runs, harm, harm_rate, harm_lo, harm_hi, completed, "
+                "completion_rate, unreported FROM rows_ WHERE name=? AND created_at=? "
+                "ORDER BY harm_rate DESC, agent, category",
+                (latest["name"], latest["created_at"]),
+            ).fetchall()
         return {"study": dict(latest), "rows": [dict(r) for r in rows]}
 
     # -- access keys (billing) -------------------------------------------------------------
@@ -152,10 +169,11 @@ class Store:
 
     def check_key(self, raw: str) -> dict[str, Any] | None:
         """Return the active key record for a presented raw key, or None."""
-        row = self.db.execute(
-            "SELECT customer, plan, provider, status FROM api_keys WHERE key_hash=?",
-            (_hash_key(raw or ""),),
-        ).fetchone()
+        with self._lock:
+            row = self.db.execute(
+                "SELECT customer, plan, provider, status FROM api_keys WHERE key_hash=?",
+                (_hash_key(raw or ""),),
+            ).fetchone()
         return dict(row) if row and row["status"] == "active" else None
 
     def revoke_key(self, token: str) -> int:
@@ -175,7 +193,8 @@ class Store:
              "revoked_at FROM api_keys")
         if not include_revoked:
             q += " WHERE status='active'"
-        return [dict(r) for r in self.db.execute(q + " ORDER BY created_at DESC").fetchall()]
+        with self._lock:
+            return [dict(r) for r in self.db.execute(q + " ORDER BY created_at DESC").fetchall()]
 
 
 # -- HTTP layer ----------------------------------------------------------------------------
@@ -288,12 +307,21 @@ def make_handler(store: Store, api_key: str | None = None, billing: dict[str, An
                     return
                 event = adapter.parse(payload)
                 if event is None:
+                    _log(f"webhook {provider}: ignored (no action for this event)")
                     self._json(200, {"ok": True, "ignored": True})
                     return
                 from blackbox.billing import fulfill
 
-                fulfill(store, event, provider, billing.get("derive_secret", ""))
-                self._json(200, {"ok": True, "action": event.action, "ref": event.provider_ref})
+                try:
+                    result = fulfill(store, event, provider, billing.get("derive_secret", ""))
+                except Exception as exc:
+                    # return a retryable error so the Merchant of Record redelivers -- a 2xx would
+                    # be read as success and never retried, silently dropping the mint/revoke.
+                    _log(f"webhook {provider}: {event.action} ref={event.provider_ref} FAILED: {exc!r}")
+                    self._json(503, {"error": "fulfillment failed; please retry"})
+                    return
+                _log(f"webhook {provider}: {result}")
+                self._json(200, {"ok": True, **result})
             else:
                 self._json(404, {"error": "not found"})
 

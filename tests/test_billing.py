@@ -213,3 +213,28 @@ def test_polar_webhook_mint_claim_revoke(tmp_path):
         server.shutdown()
         server.server_close()
     store.close()
+
+
+def test_webhook_fulfillment_error_is_retryable(tmp_path):
+    # if applying the event throws, return a 5xx so the MoR redelivers (a 2xx would be read as
+    # success and the mint/revoke would be silently dropped).
+    import hashlib as _h
+    import hmac as _hm
+    import json as _json
+
+    from blackbox.billing import GenericHmacAdapter
+
+    store = Store(tmp_path / "b.db")
+    secret = "whsec_test"
+    server = serve(store, port=0,
+                   billing={"adapter": GenericHmacAdapter(), "webhook_secret": secret, "derive_secret": "d"})
+    port = server.server_address[1]
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    body = _json.dumps({"event": "purchase", "order_id": "ord_e", "customer": "x", "plan": "p"}).encode()
+    sig = _hm.new(secret.encode(), body, _h.sha256).hexdigest()
+    try:
+        store.close()  # simulate a transient DB failure during fulfillment
+        assert _post(port, "/webhook/generic", body, {"X-Signature": sig}) == 503
+    finally:
+        server.shutdown()
+        server.server_close()
