@@ -165,9 +165,10 @@ def test_polar_adapter_verify_and_parse():
     # the revoke handle is the subscription id; the key is derived from the checkout id
     assert ev and ev.action == "issue" and ev.provider_ref == "sub_9" and ev.claim_ref == "chk_1"
     assert ev.customer == "b@x.com" and ev.plan == "pro"
-    rev = a.parse({"type": "subscription.canceled", "data": {"id": "sub_9"}})
+    rev = a.parse({"type": "subscription.revoked", "data": {"id": "sub_9"}})
     assert rev and rev.action == "revoke" and rev.provider_ref == "sub_9"
-    assert a.parse({"type": "subscription.active", "data": {"id": "sub_9"}}) is None   # not an issue trigger
+    assert a.parse({"type": "subscription.canceled", "data": {"id": "sub_9"}}) is None  # scheduled cancel: keep access
+    assert a.parse({"type": "subscription.active", "data": {"id": "sub_9"}}) is None     # not an issue trigger
     assert a.parse({"type": "checkout.created", "data": {"id": "chk_1"}}) is None      # ignored type
 
 
@@ -205,7 +206,7 @@ def test_polar_webhook_mint_claim_revoke(tmp_path):
         assert store.check_key(key) and store.check_key(key)["plan"] == "pro"
         st, page = _get_body(port, "/claim?checkout_id=chk_1")     # buyer's post-checkout redirect
         assert st == 200 and key.encode() in page
-        assert post_signed({"type": "subscription.canceled", "data": {"id": "sub_9"}}) == 200
+        assert post_signed({"type": "subscription.revoked", "data": {"id": "sub_9"}}) == 200
         assert store.check_key(key) is None                        # access revoked
         assert _get_body(port, "/claim?checkout_id=chk_1")[0] == 404
     finally:

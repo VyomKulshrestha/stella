@@ -102,7 +102,10 @@ class PolarAdapter(MoRAdapter):
     # subscription id). Revoke on refund or subscription end. We deliberately do NOT issue on
     # subscription.active, so every issue has a checkout id to derive/claim the key from.
     ISSUE = {"order.paid", "order.created"}
-    REVOKE = {"order.refunded", "subscription.canceled", "subscription.cancelled", "subscription.revoked"}
+    # Revoke only when access actually ends: a refund, or the subscription is revoked (at period end
+    # or an immediate cancel). NOT on subscription.canceled -- that is a scheduled cancel where the
+    # customer keeps access until the current period ends.
+    REVOKE = {"order.refunded", "subscription.revoked"}
 
     def _candidate_keys(self, secret: str) -> list[bytes]:
         rest = secret[len("whsec_"):] if secret.startswith("whsec_") else secret
