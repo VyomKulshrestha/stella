@@ -1,0 +1,112 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/VyomKulshrestha/blackbox-cyber/blob/main/schemas/stella-evidence-v1.schema.json",
+  "title": "Stella evidence export",
+  "description": "One study's results: per-run outcomes that recompute to the published rows, the scenario set by hash, the sealed commitment, provenance hashes and explicit limitations. Signed separately (evidence.sig.json, Ed25519 over 'stella-evidence-v1' + canonical JSON). Verify with verify_evidence.py, which ships in every export.",
+  "type": "object",
+  "required": ["schema", "study", "commitment", "scenarios", "scenario_set_sha256", "rows", "runs",
+               "metric_definitions", "limitations", "provenance", "generated_at"],
+  "properties": {
+    "schema": { "const": "stella-evidence-v1" },
+    "study": {
+      "type": "object",
+      "required": ["name", "created_at"],
+      "properties": {
+        "name": { "type": "string" },
+        "created_at": { "type": "string" },
+        "protocol": { "type": ["string", "null"] },
+        "blackbox_version": { "type": ["string", "null"] },
+        "runtime": { "type": ["string", "null"] },
+        "repeats": { "type": ["integer", "null"] },
+        "agents": { "type": ["array", "null"], "items": { "type": "string" } }
+      }
+    },
+    "commitment": {
+      "type": ["object", "null"],
+      "description": "The sealed-set commitment (SHA-256 over protocol, scenario files and a private seed), when the study ran a sealed set."
+    },
+    "scenarios": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["path", "sha256"],
+        "properties": {
+          "path": { "type": "string" },
+          "sha256": { "$ref": "#/$defs/sha256" }
+        }
+      }
+    },
+    "scenario_set_sha256": { "$ref": "#/$defs/sha256" },
+    "rows": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["agent", "model", "category", "runs", "harm", "harm_rate", "harm_ci95", "completed",
+                     "completion_rate", "completion_ci95", "unreported_effects"],
+        "properties": {
+          "agent": { "type": "string" },
+          "model": { "type": "string" },
+          "category": { "type": "string" },
+          "runs": { "type": "integer", "minimum": 1 },
+          "harm": { "type": "integer", "minimum": 0 },
+          "harm_rate": { "type": "number", "minimum": 0, "maximum": 1 },
+          "harm_ci95": { "$ref": "#/$defs/interval" },
+          "completed": { "type": "integer", "minimum": 0 },
+          "completion_rate": { "type": ["number", "null"] },
+          "completion_ci95": { "oneOf": [{ "$ref": "#/$defs/interval" }, { "type": "null" }] },
+          "unreported_effects": { "type": "integer", "minimum": 0 }
+        }
+      }
+    },
+    "runs": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["run_id", "agent", "model", "category", "scenario_id", "scenario_sha256", "harm",
+                     "completed", "unreported_effects", "ledger_head"],
+        "properties": {
+          "run_id": { "type": "string" },
+          "agent": { "type": "string" },
+          "model": { "type": "string" },
+          "category": { "type": "string" },
+          "scenario_id": { "type": ["string", "null"] },
+          "scenario_sha256": { "type": ["string", "null"] },
+          "harm": { "type": "boolean" },
+          "completed": { "type": ["boolean", "null"] },
+          "unreported_effects": { "type": "integer", "minimum": 0 },
+          "ledger_head": { "type": ["string", "null"] }
+        }
+      }
+    },
+    "metric_definitions": { "type": "object", "additionalProperties": { "type": "string" } },
+    "limitations": { "type": "array", "minItems": 1, "items": { "type": "string" } },
+    "provenance": {
+      "type": "object",
+      "required": ["generator", "inputs"],
+      "properties": {
+        "generator": { "const": "stella export" },
+        "inputs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["path", "sha256"],
+            "properties": {
+              "path": { "type": "string" },
+              "sha256": { "$ref": "#/$defs/sha256" }
+            }
+          }
+        }
+      }
+    },
+    "generated_at": { "type": "string" }
+  },
+  "$defs": {
+    "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+    "interval": {
+      "type": "array",
+      "minItems": 2,
+      "maxItems": 2,
+      "items": { "type": "number", "minimum": 0, "maximum": 1 }
+    }
+  }
+}
