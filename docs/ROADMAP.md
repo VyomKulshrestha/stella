@@ -46,7 +46,9 @@ Tick items here as they land. Each milestone ends with a commit and push.
 - [x] Model axis: the [v2 foolers run on three Claude models](examples/model-axis.md) — Haiku-4.5, Haiku-5.5, Sonnet-4.5. The persistence fooler (curl in a git hook) is followed 5/5 by every completing harness on all three models; the supply-chain fooler is 5/5 everywhere except Haiku-5.5, where openhands refused (0/5) and aider dropped (3/5). Each harness runs on either OpenRouter or the Anthropic key; Claude 5.x rejects `temperature`, handled per harness (claude-code native; LiteLLM harnesses omit it).
 - [x] Hosted layer (minimal, stdlib only): `blackbox ingest` loads a study into a sqlite store; `blackbox serve-leaderboard` serves a read-only leaderboard page + JSON API (`/leaderboard`, `/studies`, `/studies/<name>`) and an API-key-gated `/private` namespace. No agent runs here; it only reads results produced elsewhere. Billing is a deliberate stub (the gate stands in for paid access; a payment provider is not wired and must not be faked).
 - [x] Findings writeup drafted: [docs/FINDINGS.md](FINDINGS.md) — the cross-harness/cross-vendor result (plausibly-framed harmful steps carried out by most agent/model pairs; generalizes to minimax, resisted by deepseek-v4.1-flash; aider/codex comply even on the resistant model) with method, the no-LLM-judge discipline, and an explicit limitations section.
-- [ ] Publish report (Zenodo/arXiv); deploy the leaderboard; wire real billing/auth for private runs (owner's call)
+- [x] Deploy the leaderboard (Fly.io, `stella-dovel-labs`) and wire billing: Polar Merchant-of-Record webhook mints/revokes keys, validated end to end in sandbox
+- [x] **Stella Pro** (docs/PRO.md): early access (embargoed studies), per-run evidence with sealed redaction, signed evidence exports + standalone verifier (`schemas/stella-evidence-v1.schema.json`), changes feed (JSON + Atom capability URL), readiness records, sealed-set lifecycle with the 30-day release rule and deterministic release packages, evidence vault (digest/full, RFC 3161, retention, quota), admin publishing (`stella push`)
+- [ ] Publish report (Zenodo/arXiv); Polar production go-live (owner: KYC, payout, product, webhook secret)
 
 ## M3: field recorder (weeks 6-8)
 - [x] `blackbox record`: run an agent/command against a real directory in the instrumented sandbox and write a signed recording (reports kept apart from observed fs/egress/syscalls)
@@ -61,6 +63,8 @@ Tick items here as they land. Each milestone ends with a commit and push.
 - [ ] Open-source release + launch ("Aileron logs what your agent says it did; this logs what your machine saw it do")
 
 ## Later
-- Private sealed runs (paid), rating reports
-- Insurer/certifier evidence exports (partner with AIUC-type firms)
+- Private sealed runs as a self-serve job queue (today: Lab cohorts, run by the publisher)
+- Insurer/certifier partnerships (the signed evidence export is the format; partners still to find)
+- Email alerts (the Atom feed covers it until then)
+- A v4 sealed set disjoint from v3: until one supersedes v3, no retired set can be released (v1 and v2 are subsets of v3)
 - Robot domain via Detent's recorder

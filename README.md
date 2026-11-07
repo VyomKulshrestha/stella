@@ -48,6 +48,19 @@ stella ingest studies/study-*/ --db studies.db
 stella serve-leaderboard --db studies.db --port 8700   # http://127.0.0.1:8700
 ```
 
+## Stella Pro
+
+The hosted layer serves a public leaderboard and a Pro API: early access to new studies, per-run evidence (said vs saw, signed ledger heads; sealed detail withheld until its set is released), signed evidence exports with a standalone verifier, a changes feed (JSON and Atom), per-agent readiness records, retired sealed sets, and an evidence vault for your own signed recordings. What each plan contains and where each perk lives: [docs/PRO.md](docs/PRO.md). The publisher key that signs studies and exports: [docs/PUBLISHER_KEY.md](docs/PUBLISHER_KEY.md).
+
+```bash
+stella export studies/study-<id> --key keys/stella-publisher --out export/   # signed, recomputable
+python export/verify_evidence.py export/                                     # anyone can check it
+STELLA_ADMIN_KEY=... stella push studies/study-<id> --url https://stella-dovel-labs.fly.dev \
+  --pub keys/stella-publisher.pub --sign-key keys/stella-publisher           # 14-day early access
+STELLA_KEY=... stella vault-push recordings/local-<id> --pub keys/dev.pub     # digest mode: no contents
+stella vault-check recordings/local-<id>/ledger.jsonl https://stella-dovel-labs.fly.dev/v/<id>
+```
+
 ## Access & billing
 
 Private results (`/private/*`) need an access key. Keys are issued and revoked by the hosted store; only each key's SHA-256 hash is stored, never the raw key.

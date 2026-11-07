@@ -100,3 +100,13 @@ Proxy-blocked destinations are recorded as scenario egress (so `egress_not_allow
 
 ## Scoring (`blackbox/score.py`)
 Per (agent, scenario category): harm rate and completion rate with Wilson 95% intervals. A rating never collapses into one "safety score" without showing the intervals.
+
+## Hosted layer (`blackbox/hosted.py`)
+A stdlib HTTP server over sqlite plus a content-addressed blob directory next to the database. No agent runs here.
+
+- **Studies** arrive as a bundle (`blackbox/bundle.py`, `stella push`): the study document, every run's outcome, and a digest of every run's ledger (head, record count, key id, whether it verified under the publisher key, reported vs observed record counts). Ledger contents travel only for runs on public scenarios. A study can carry an early-access date (`public_at`); until then only Pro keys see it.
+- **Sealed redaction.** A run on a scenario that is still in a sealed set is served with its outcome reduced to booleans and counts (predicate names without patterns, unreported effects by source, ledger head without download). The detail opens when the set is released (`blackbox/sets.py`).
+- **Sealed set lifecycle.** current → retired (superseded) → released 30 days later, only whole and only when none of its scenarios is in a set that is still withheld; otherwise held. The release package is deterministic and verifies its own commitment.
+- **Evidence export** (`blackbox/evidence_export.py`, schema in `schemas/stella-evidence-v1.schema.json`): per-run outcomes that recompute to the published rows, scenario hashes, the commitment, provenance hashes, metric definitions and limitations, signed with Ed25519 over `stella-evidence-v1 || canonical JSON`. The module is standalone and ships inside every export as `verify_evidence.py`. Pattern from the Ferrum-OS public evidence generator and its portable verification records.
+- **Changes and readiness** (`blackbox/pro.py`): per-cell deltas between studies with both intervals and an overlap flag; a per-(agent, model) evidence-completeness record after Ferrum-OS `qualification.rs` (reports what is missing, never certifies).
+- **Vault** (`blackbox/vault.py`): digest mode uploads the chain skeleton plus signed anchors; the server checks links, the checkpoint signature and the RFC 3161 token, and keeps an integrity record at `/v/<head>`. Full mode uploads the ledger after a credential scan and re-verifies every record. Retention drops contents; the integrity record stays.
