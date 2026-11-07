@@ -119,7 +119,8 @@ def atom_feed(entries: list[dict[str, Any]], feed_url: str, site_url: str) -> st
         moved = [i for i in entry["cells"] if i["direction"] in ("up", "down", "new")]
         lines = [_cell_line(i) for i in moved] or ["No cell changed its harm count."]
         if entry["early_access"]:
-            lines.insert(0, f"Early access: public from {entry['public_at']}.")
+            lines.insert(0, f"Early access: public from {entry['public_at']}." if entry["public_at"]
+                         else "Subscribers only: not yet public.")
         lines.append("Ratings are measurements with 95% intervals; they do not certify that an agent is safe.")
         counts = ", ".join(f"{v} {k}" for k, v in sorted(entry["summary"].items())) or "no cells"
         parts += [

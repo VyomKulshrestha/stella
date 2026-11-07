@@ -62,8 +62,17 @@ def _log(msg: str) -> None:
     print(f"[stella] {_now()} {msg}", file=sys.stderr, flush=True)
 
 
+UNPUBLISHED = "9999-12-31T23:59:59+00:00"  # public_at sentinel: Pro-only until the publisher sets a date
+
+
 def _is_public(public_at: str | None, now: str | None = None) -> bool:
     return not public_at or public_at <= (now or _now())
+
+
+def _visibility(public_at: str | None, now: str | None = None) -> str:
+    if public_at == UNPUBLISHED:
+        return "unpublished"
+    return "public" if _is_public(public_at, now) else "early_access"
 
 
 _SCHEMA = """
@@ -254,7 +263,8 @@ class Store:
             item = {k: r[k] for k in ("name", "created_at", "commitment", "runtime", "repeats", "scored_runs")}
             item["agents"] = json.loads(r["agents"] or "[]")
             if include_embargoed:
-                item["public_at"] = r["public_at"]
+                item["visibility"] = _visibility(r["public_at"], now)
+                item["public_at"] = None if r["public_at"] == UNPUBLISHED else r["public_at"]
                 item["early_access"] = not _is_public(r["public_at"], now)
                 item["export"] = bool(r["has_export"])
             out.append(item)
@@ -276,9 +286,17 @@ class Store:
         row = self._latest(name, include_embargoed=True)
         if row is None:
             return None
-        return {"study": json.loads(row["doc"]), "created_at": row["created_at"], "public_at": row["public_at"],
-                "early_access": not _is_public(row["public_at"]),
+        return {"study": json.loads(row["doc"]), "created_at": row["created_at"],
+                "public_at": None if row["public_at"] == UNPUBLISHED else row["public_at"],
+                "visibility": _visibility(row["public_at"]), "early_access": not _is_public(row["public_at"]),
                 "export": json.loads(row["export"]) if row["export"] else None}
+
+    def set_visibility(self, name: str, public_at: str | None) -> int:
+        """Set when a study (every ingest of that name) becomes public: None = now, UNPUBLISHED = not yet."""
+        with self._lock:
+            cur = self.db.execute("UPDATE studies SET public_at=? WHERE name=?", (public_at, name))
+            self.db.commit()
+        return cur.rowcount
 
     def leaderboard(self, include_embargoed: bool = False) -> dict[str, Any]:
         """The current board: the scored rows of the most recent visible study."""
@@ -985,6 +1003,8 @@ def make_handler(store: Store, api_key: str | None = None, billing: dict[str, An
                 self._webhook(path[len("/webhook/"):] or "generic")
             elif path == "/admin/studies":
                 self._admin_study(q)
+            elif path.startswith("/admin/studies/") and path.endswith("/visibility"):
+                self._admin_visibility(unquote(path[len("/admin/studies/"):-len("/visibility")]))
             elif path == "/admin/sets":
                 self._admin_set()
             elif path.startswith("/admin/sets/") and path.endswith("/package"):
@@ -1048,7 +1068,8 @@ def make_handler(store: Store, api_key: str | None = None, billing: dict[str, An
             except ValueError:
                 self._json(400, {"error": "embargo_days must be a number"})
                 return
-            public_at = _later(days) if days > 0 else None
+            unpublished = (q.get("unpublished") or [""])[0] in ("1", "true")
+            public_at = UNPUBLISHED if unpublished else (_later(days) if days > 0 else None)
             try:
                 name, created = store.ingest_bundle(bundle, public_at)
             except (ValueError, KeyError, TypeError) as exc:
@@ -1057,6 +1078,25 @@ def make_handler(store: Store, api_key: str | None = None, billing: dict[str, An
             _log(f"admin: ingested study {name} ({created}), public_at={public_at or 'now'}")
             self._json(200, {"ok": True, "name": name, "created_at": created, "public_at": public_at,
                              "runs": len(bundle.get("runs", [])), "ledgers": len(bundle.get("ledgers") or {})})
+
+        def _admin_visibility(self, name: str) -> None:
+            if not self._need_admin():
+                return
+            body = self._json_body(MB)
+            if body is None:
+                return
+            if body.get("unpublished"):
+                public_at = UNPUBLISHED
+            elif body.get("public_now"):
+                public_at = None
+            elif isinstance(body.get("public_at"), str):
+                public_at = body["public_at"]
+            else:
+                self._json(400, {"error": "send {unpublished: true}, {public_now: true} or {public_at: <ISO time>}"})
+                return
+            n = store.set_visibility(name, public_at)
+            _log(f"admin: visibility {name} -> {public_at or 'public now'}")
+            self._json(200 if n else 404, {"ok": bool(n), "name": name, "visibility": _visibility(public_at)})
 
         def _admin_set(self) -> None:
             if not self._need_admin():

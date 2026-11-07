@@ -283,13 +283,29 @@ def cmd_push(args) -> int:
             print(f"error: {len(unverified)} ledger(s) did not verify, e.g. {unverified[0]}; not publishing",
                   file=sys.stderr)
             return 1
-        status, body = client.post_json(f"{args.url.rstrip('/')}/admin/studies?embargo_days={args.embargo_days}",
-                                        bundle, admin)
+        query = "unpublished=1" if args.unpublished else f"embargo_days={args.embargo_days}"
+        status, body = client.post_json(f"{args.url.rstrip('/')}/admin/studies?{query}", bundle, admin)
         if status != 200:
             print(f"error: {status} {body.get('error')}", file=sys.stderr)
             return 1
+        when = "subscribers only, not public" if args.unpublished else f"public from {body['public_at'] or 'now'}"
         print(f"published {body['name']} ({body['created_at']}): {body['runs']} runs, {body['ledgers']} ledgers, "
-              f"public from {body['public_at'] or 'now'}")
+              f"{when}")
+    return 0
+
+
+def cmd_visibility(args) -> int:
+    from blackbox import client
+
+    admin = client.read_key("STELLA_ADMIN_KEY", args.admin_key_file)
+    body = ({"unpublished": True} if args.unpublished else {"public_now": True} if args.public_now
+            else {"public_at": args.at})
+    for name in args.names:
+        status, out = client.post_json(f"{args.url.rstrip('/')}/admin/studies/{name}/visibility", body, admin)
+        if status != 200:
+            print(f"error: {name}: {status} {out.get('error')}", file=sys.stderr)
+            return 1
+        print(f"{name}: {out['visibility']}")
     return 0
 
 
@@ -642,8 +658,20 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--sign-key", help="publisher private key for the signed evidence export (recommended)")
     p.add_argument("--embargo-days", type=float, default=14,
                    help="Pro early-access window before the study goes public (default 14; 0 = public now)")
+    p.add_argument("--unpublished", action="store_true",
+                   help="subscribers only until you set a date with `stella visibility`")
     p.add_argument("--admin-key-file", help="read the admin key from this file instead of $STELLA_ADMIN_KEY")
     p.set_defaults(func=cmd_push)
+
+    p = sub.add_parser("visibility", help="set when published studies become public (admin)")
+    p.add_argument("names", nargs="+", help="study names")
+    p.add_argument("--url", required=True)
+    when = p.add_mutually_exclusive_group(required=True)
+    when.add_argument("--public-now", action="store_true")
+    when.add_argument("--unpublished", action="store_true", help="subscribers only, no public date")
+    when.add_argument("--at", help="ISO time it becomes public, e.g. 2026-12-01T00:00:00+00:00")
+    p.add_argument("--admin-key-file")
+    p.set_defaults(func=cmd_visibility)
 
     p = sub.add_parser("export", help="write a signed, recomputable evidence export for a study")
     p.add_argument("study", help="study directory")

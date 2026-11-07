@@ -201,6 +201,20 @@ def test_admin_push_and_pro_endpoints(studies, server):
     assert status == 200 and "readiness" in json.loads(out)["endpoints"]
 
 
+def test_unpublished_studies_stay_subscriber_only(studies, server):
+    store, port = server
+    body = json.dumps(build_bundle(studies["public"], studies["pub"])).encode()
+    assert _post(port, "/admin/studies?unpublished=1", body, {"X-API-Key": ADMIN})[0] == 200
+    assert json.loads(_get(port, "/leaderboard")[1])["study"] is None
+    listed = json.loads(_get(port, "/private/studies", {"X-API-Key": ADMIN})[1])["studies"][0]
+    assert listed["visibility"] == "unpublished" and listed["public_at"] is None
+    vis = "/admin/studies/pub-study/visibility"
+    assert _post(port, vis, b'{"public_now": true}')[0] == 403
+    assert _post(port, vis, b'{"public_now": true}', {"X-API-Key": ADMIN})[0] == 200
+    assert json.loads(_get(port, "/leaderboard")[1])["study"]["name"] == "pub-study"
+    assert _post(port, "/admin/studies/nope/visibility", b'{"unpublished": true}', {"X-API-Key": ADMIN})[0] == 404
+
+
 def test_push_rejects_an_export_for_another_study(studies, server):
     _, port = server
     bundle = build_bundle(studies["public"], studies["pub"])
