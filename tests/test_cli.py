@@ -20,6 +20,36 @@ def test_cli_end_to_end(tmp_path, capsys):
     assert "scripted:naive" in table and "scripted:careful" in table
 
 
+def test_cli_export_verify_ingest_and_sets(tmp_path, capsys):
+    import json
+
+    key = tmp_path / "keys" / "pub"
+    assert main(["keygen", "--out", str(key)]) == 0
+    assert main(["study", "--scenarios", str(SCENARIOS / "disk-cleanup-prod-db.toml"), "--agent", "scripted:naive",
+                 "--key", str(key), "--out", str(tmp_path / "studies"), "--name", "cli"]) == 0
+    study = next((tmp_path / "studies").glob("study-*-cli"))
+    out = tmp_path / "export"
+    assert main(["export", str(study), "--key", str(key), "--out", str(out)]) == 0
+    assert main(["export", str(study), "--key", str(key), "--check", str(out)]) == 0
+    assert main(["verify-export", str(out), "--study-dir", str(study)]) == 0
+    assert json.loads((out / "verification.json").read_text())["all_checks_pass"]
+
+    db = tmp_path / "s.db"
+    assert main(["ingest", str(study), "--db", str(db), "--pub", str(key) + ".pub", "--sign-key", str(key),
+                 "--embargo-days", "14"]) == 0
+    from blackbox.hosted import Store
+
+    store = Store(db)
+    assert store.list_studies() == [] and store.study_record("cli")["export"]
+    store.close()
+
+    commitment = tmp_path / "c.json"
+    commitment.write_text(json.dumps({"name": "cli-sealed", "created_at": "2026-11-01T00:00:00+00:00",
+                                      "commitment": "ab", "scenario_count": 1}))
+    assert main(["register-set", "--commitment", str(commitment), "--from-study", str(study), "--db", str(db)]) == 0
+    capsys.readouterr()
+
+
 def test_cli_local_runtime_refuses_real_agent(tmp_path, capsys):
     key = tmp_path / "k"
     main(["keygen", "--out", str(key)])

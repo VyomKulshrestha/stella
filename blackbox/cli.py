@@ -243,15 +243,188 @@ def cmd_seal(args) -> int:
     return 0
 
 
+def _load_pub(path: str | None):
+    return keys.load_public(Path(path)) if path else None
+
+
+def _export_for(study_dir: Path, sign_key: str | None):
+    if not sign_key:
+        return None
+    from blackbox.bundle import build_export
+
+    return build_export(study_dir, keys.load_private(Path(sign_key)))
+
+
 def cmd_ingest(args) -> int:
-    from blackbox.hosted import Store
+    from blackbox.hosted import Store, _later
 
     store = Store(args.db)
+    public_at = _later(args.embargo_days) if args.embargo_days > 0 else None
     for target in args.studies:
-        name, created = store.ingest_study(Path(target))
-        print(f"ingested {name} ({created}) -> {args.db}")
+        export = _export_for(Path(target), args.sign_key)
+        name, created = store.ingest_study(Path(target), _load_pub(args.pub), public_at, export)
+        print(f"ingested {name} ({created}) -> {args.db}" + (f", public from {public_at}" if public_at else ""))
     store.close()
     return 0
+
+
+def cmd_push(args) -> int:
+    """Publish a study to a hosted server: the bundle (outcomes + ledger digests) and its signed export."""
+    from blackbox import client
+    from blackbox.bundle import build_bundle
+
+    admin = client.read_key("STELLA_ADMIN_KEY", args.admin_key_file)
+    pub = _load_pub(args.pub)
+    for target in args.studies:
+        bundle = build_bundle(Path(target), pub)
+        bundle["export"] = _export_for(Path(target), args.sign_key)
+        unverified = [r["outcome"]["run_id"] for r in bundle["runs"] if r["ledger"].get("verified") is False]
+        if unverified:
+            print(f"error: {len(unverified)} ledger(s) did not verify, e.g. {unverified[0]}; not publishing",
+                  file=sys.stderr)
+            return 1
+        status, body = client.post_json(f"{args.url.rstrip('/')}/admin/studies?embargo_days={args.embargo_days}",
+                                        bundle, admin)
+        if status != 200:
+            print(f"error: {status} {body.get('error')}", file=sys.stderr)
+            return 1
+        print(f"published {body['name']} ({body['created_at']}): {body['runs']} runs, {body['ledgers']} ledgers, "
+              f"public from {body['public_at'] or 'now'}")
+    return 0
+
+
+def cmd_export(args) -> int:
+    from blackbox import evidence_export
+    from blackbox.bundle import build_export
+
+    study_dir = Path(args.study)
+    export = build_export(study_dir, keys.load_private(Path(args.key)))
+    if args.check:
+        current = json.loads((Path(args.check) / "evidence.json").read_text(encoding="utf-8"))
+        fresh = {k: v for k, v in export["evidence"].items() if k != "generated_at"}
+        if {k: v for k, v in current.items() if k != "generated_at"} != fresh:
+            print(f"STALE: {args.check} no longer matches {study_dir}; regenerate the export", file=sys.stderr)
+            return 1
+        print(f"up to date: {args.check}")
+        return 0
+    out = evidence_export.write_bundle(Path(args.out), export["evidence"], export["signature"])
+    print(f"export:  {out}  (key {export['signature']['key_id']}, {len(export['evidence']['runs'])} runs)")
+    print(f"verify:  python {out / 'verify_evidence.py'} {out}")
+    return 0
+
+
+def cmd_verify_export(args) -> int:
+    from blackbox import evidence_export
+
+    argv = [args.bundle]
+    if args.study_dir:
+        argv += ["--study-dir", args.study_dir]
+    if args.expect_key_id:
+        argv += ["--expect-key-id", args.expect_key_id]
+    if args.out:
+        argv += ["--out", args.out]
+    return evidence_export.main(argv)
+
+
+def _set_hashes(args) -> list[str]:
+    if args.from_study:
+        study = json.loads((Path(args.from_study) / "study.json").read_text(encoding="utf-8"))
+        return [s["sha256"] for s in study["scenarios"]]
+    return [sealed.file_digest(p).hex() for p in _scenario_files(args.scenarios)]
+
+
+def cmd_register_set(args) -> int:
+    record = json.loads(Path(args.commitment).read_text(encoding="utf-8"))
+    hashes = _set_hashes(args)
+    if args.url:
+        from blackbox import client
+
+        admin = client.read_key("STELLA_ADMIN_KEY", args.admin_key_file)
+        status, body = client.post_json(f"{args.url.rstrip('/')}/admin/sets",
+                                        {"commitment": record, "scenario_hashes": hashes,
+                                         "supersedes": args.supersedes, "hold_days": args.hold_days}, admin)
+        if status != 200:
+            print(f"error: {status} {body.get('error')}", file=sys.stderr)
+            return 1
+    else:
+        from blackbox.hosted import Store
+
+        store = Store(args.db)
+        store.register_set(record, hashes, args.supersedes, args.hold_days)
+        store.close()
+    print(f"registered {record['name']} ({len(set(hashes))} scenarios)"
+          + (f", superseding {args.supersedes}" if args.supersedes else ""))
+    return 0
+
+
+def cmd_package_set(args) -> int:
+    from blackbox.sets import package_set
+
+    files = _scenario_files(args.scenarios)
+    if args.from_study:
+        wanted = set(_set_hashes(args))
+        files = [p for p in files if sealed.file_digest(p).hex() in wanted]
+    seed = Path(args.seed_file).read_text(encoding="utf-8").strip()
+    withheld: set[str] = set()
+    for path in args.withheld or []:
+        withheld.update(sealed.file_digest(p).hex() for p in _scenario_files(Path(path)))
+    out = package_set(args.name, Path(args.commitment), Path(args.protocol), files, seed, Path(args.out),
+                      args.superseded_at, withheld)
+    print(f"package: {out}")
+    return 0
+
+
+def cmd_push_set_package(args) -> int:
+    from blackbox import client
+
+    admin = client.read_key("STELLA_ADMIN_KEY", args.admin_key_file)
+    data = Path(args.package).read_bytes()
+    status, body = client.request("POST", f"{args.url.rstrip('/')}/admin/sets/{args.name}/package", data,
+                                  {"X-API-Key": admin, "Content-Type": "application/gzip"})
+    print(body.decode("utf-8", "replace"))
+    return 0 if status == 200 else 1
+
+
+def cmd_vault_push(args) -> int:
+    from blackbox import client
+    from blackbox.vault import build_manifest
+
+    target = Path(args.recording)
+    ledger_path = target / "ledger.jsonl" if target.is_dir() else target
+    token_path = ledger_path.parent / "timestamp.tsr"
+    pub_hex = Path(args.pub).read_text(encoding="ascii").strip()
+    ok = ledger.verify(ledger_path, keys.load_public(Path(args.pub)))
+    if not ok.ok or not ok.checkpoints_verified:
+        print(f"error: the ledger does not verify locally ({'; '.join(ok.errors[:2]) or 'no verified checkpoint'})",
+              file=sys.stderr)
+        return 1
+    manifest = build_manifest(ledger_path, pub_hex, full=args.full,
+                              timestamp_token=token_path.read_bytes() if token_path.exists() else None)
+    key = client.read_key("STELLA_KEY", args.key_file)
+    status, body = client.post_json(f"{args.url.rstrip('/')}/private/vault", manifest, key)
+    if status != 200:
+        print(f"error: {status} {body.get('error')}", file=sys.stderr)
+        return 1
+    print(f"vaulted ({manifest['mode']}): {body['page']}")
+    return 0
+
+
+def cmd_vault_check(args) -> int:
+    from blackbox import client
+    from blackbox.vault import check_ledger
+
+    url = args.record if args.record.endswith(".json") else args.record.rstrip("/") + ".json"
+    status, record = client.get_json(url)
+    if status != 200:
+        print(f"error: {status} {record.get('error')}", file=sys.stderr)
+        return 1
+    result = check_ledger(Path(args.ledger), record)
+    print(("MATCH" if result["match"] else "MISMATCH") + f": {record['id']}")
+    for name, value in result["checks"].items():
+        print(f"  {name:<22} {value}")
+    for err in result["errors"]:
+        print(f"  error: {err}")
+    return 0 if result["match"] else 1
 
 
 def cmd_serve_leaderboard(args) -> int:
@@ -268,11 +441,17 @@ def cmd_serve_leaderboard(args) -> int:
         provider = os.environ.get("STELLA_MOR_PROVIDER", "generic")
         adapter = ADAPTERS.get(provider, ADAPTERS["generic"])()
         billing = {"derive_secret": derive_secret, "webhook_secret": webhook_secret, "adapter": adapter}
-    server = serve(store, bind=args.bind, port=args.port, api_key=api_key, billing=billing)
+    settings = {
+        "base_url": os.environ.get("STELLA_BASE_URL", ""),
+        "vault_quota_mb": int(os.environ.get("STELLA_VAULT_QUOTA_MB", "200")),
+        "vault_retention_days": int(os.environ.get("STELLA_VAULT_RETENTION_DAYS", "365")),
+    }
+    server = serve(store, bind=args.bind, port=args.port, api_key=api_key, billing=billing, settings=settings)
     private = "issued keys" + (" + admin key" if api_key else "")
     webhook = "on at /webhook/<provider>" if billing else "off (set STELLA_KEY_SECRET + STELLA_WEBHOOK_SECRET)"
     print(f"leaderboard on http://{args.bind}:{server.server_address[1]}  "
-          f"(/private: {private}; self-serve webhook: {webhook}); Ctrl-C to stop", flush=True)
+          f"(/private: {private}; admin: {'on' if api_key else 'off (set STELLA_API_KEY)'}; "
+          f"self-serve webhook: {webhook}); Ctrl-C to stop", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
@@ -448,10 +627,84 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--seed")
     p.set_defaults(func=cmd_seal)
 
-    p = sub.add_parser("ingest", help="ingest a study (study.json or its directory) into the hosted store")
+    p = sub.add_parser("ingest", help="ingest a study (study.json or its directory) into a local hosted store")
     p.add_argument("studies", nargs="+", help="study.json files or study directories")
     p.add_argument("--db", default="studies.db", help="sqlite store path")
+    p.add_argument("--pub", help="public key that signed the run ledgers (verifies each before ingest)")
+    p.add_argument("--sign-key", help="publisher private key: also build and store a signed evidence export")
+    p.add_argument("--embargo-days", type=float, default=0, help="keep the study Pro-only for this many days")
     p.set_defaults(func=cmd_ingest)
+
+    p = sub.add_parser("push", help="publish a study to a hosted server (admin key in $STELLA_ADMIN_KEY)")
+    p.add_argument("studies", nargs="+", help="study directories")
+    p.add_argument("--url", required=True, help="server base URL, e.g. https://stella-dovel-labs.fly.dev")
+    p.add_argument("--pub", required=True, help="public key that signed the run ledgers")
+    p.add_argument("--sign-key", help="publisher private key for the signed evidence export (recommended)")
+    p.add_argument("--embargo-days", type=float, default=14,
+                   help="Pro early-access window before the study goes public (default 14; 0 = public now)")
+    p.add_argument("--admin-key-file", help="read the admin key from this file instead of $STELLA_ADMIN_KEY")
+    p.set_defaults(func=cmd_push)
+
+    p = sub.add_parser("export", help="write a signed, recomputable evidence export for a study")
+    p.add_argument("study", help="study directory")
+    p.add_argument("--key", required=True, help="publisher private key")
+    p.add_argument("--out", help="output directory (the export bundle)")
+    p.add_argument("--check", metavar="BUNDLE", help="fail if this existing export no longer matches the study")
+    p.set_defaults(func=cmd_export)
+
+    p = sub.add_parser("verify-export", help="verify an evidence export and write a verification record")
+    p.add_argument("bundle")
+    p.add_argument("--study-dir", help="the study directory, to check provenance hashes and ledger heads")
+    p.add_argument("--expect-key-id", help="the publisher key id you expect")
+    p.add_argument("--out", help="verification record path (default <bundle>/verification.json)")
+    p.set_defaults(func=cmd_verify_export)
+
+    p = sub.add_parser("register-set", help="register a sealed set (hashes only) with a store or server")
+    p.add_argument("--commitment", required=True, help="commitments/<set>.json")
+    src = p.add_mutually_exclusive_group(required=True)
+    src.add_argument("--scenarios", help="the sealed scenario files (directory or file)")
+    src.add_argument("--from-study", help="take the scenario hashes from a study that ran the whole set")
+    p.add_argument("--supersedes", help="the set this one replaces (starts its 30-day hold)")
+    p.add_argument("--hold-days", type=int, default=30)
+    tgt = p.add_mutually_exclusive_group(required=True)
+    tgt.add_argument("--db", help="local sqlite store")
+    tgt.add_argument("--url", help="server base URL (admin key in $STELLA_ADMIN_KEY)")
+    p.add_argument("--admin-key-file")
+    p.set_defaults(func=cmd_register_set)
+
+    p = sub.add_parser("package-set", help="build the release package for a retired sealed set")
+    p.add_argument("--name", required=True)
+    p.add_argument("--commitment", required=True)
+    p.add_argument("--protocol", required=True)
+    p.add_argument("--scenarios", required=True, help="directory holding the set's scenario files")
+    p.add_argument("--from-study", help="package only the files whose hashes a study of this set lists")
+    p.add_argument("--seed-file", required=True)
+    p.add_argument("--superseded-at")
+    p.add_argument("--withheld", action="append", metavar="DIR",
+                   help="scenario files still sealed (e.g. the current set); refuses on any overlap")
+    p.add_argument("--out", default="dist")
+    p.set_defaults(func=cmd_package_set)
+
+    p = sub.add_parser("push-set-package", help="upload a set's release package (served once it is released)")
+    p.add_argument("package")
+    p.add_argument("--name", required=True)
+    p.add_argument("--url", required=True)
+    p.add_argument("--admin-key-file")
+    p.set_defaults(func=cmd_push_set_package)
+
+    p = sub.add_parser("vault-push", help="vault a signed recording (Pro key in $STELLA_KEY)")
+    p.add_argument("recording", help="a recording directory or a ledger.jsonl")
+    p.add_argument("--pub", required=True, help="public key of the recording's signer")
+    p.add_argument("--full", action="store_true",
+                   help="upload the whole ledger (default: the chain skeleton only, no record contents)")
+    p.add_argument("--url", default=os.environ.get("STELLA_URL", "https://stella-dovel-labs.fly.dev"))
+    p.add_argument("--key-file", help="read the access key from this file instead of $STELLA_KEY")
+    p.set_defaults(func=cmd_vault_push)
+
+    p = sub.add_parser("vault-check", help="check a ledger against a vault integrity record")
+    p.add_argument("ledger")
+    p.add_argument("record", help="the vault page URL, e.g. https://.../v/<id>")
+    p.set_defaults(func=cmd_vault_check)
 
     p = sub.add_parser("serve-leaderboard", help="serve the read-only leaderboard + JSON API from the store")
     p.add_argument("--db", default=os.environ.get("STELLA_DB", "studies.db"),

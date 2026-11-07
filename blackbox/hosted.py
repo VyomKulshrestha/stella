@@ -1,31 +1,48 @@
-"""A minimal hosted layer: ingest studies into storage and serve a read-only leaderboard + API.
+"""The hosted layer: store studies and serve the public leaderboard, the Pro API and the evidence vault.
 
-A study today is a directory of local files. To sell rating reports, run private cohorts for a
-vendor, or publish a leaderboard, those results need somewhere to live and something to read them.
-This is that layer, kept to the standard library (sqlite3 + http.server) so it adds no dependency.
+Kept to the standard library (sqlite3 + http.server) plus `cryptography`, so it adds no dependency.
 
-What is real here: durable storage of ingested studies, a JSON API, a leaderboard page, and an
-API-key gate in front of a `/private/*` namespace, backed by issued, revocable keys (only each
-key's SHA-256 hash is stored, never the raw key). Mint keys with `stella issue-key` (the B2B /
-invoice path); a payment webhook can mint them automatically (the self-serve path). This layer
-never moves money -- actual payment happens at the Merchant of Record -- and no agent ever runs
-here; it only reads study results that were produced elsewhere.
+- **Public:** the leaderboard of the latest public study, the list of public studies and each one's
+  headline document, the vault's integrity pages (`/v/<id>`), and per-subscriber Atom feeds reached
+  by a capability URL.
+- **Pro** (`/private/*`, an issued access key): studies still in early access, per-run evidence with
+  sealed detail withheld, signed evidence exports, rating changes, readiness records, released sealed
+  sets and the evidence vault.
+- **Admin** (the server's `STELLA_API_KEY`): push studies, register sealed sets, upload set packages.
+
+Access keys are stored only as SHA-256 hashes. Keys are minted with `stella issue-key` (the B2B /
+invoice path) or by a Merchant-of-Record webhook (the self-serve path). This layer never moves money,
+and no agent ever runs here; it only serves results produced elsewhere.
 """
 
 from __future__ import annotations
 
+import base64
+import gzip
 import hashlib
+import hmac
+import html
+import io
 import json
 import secrets
 import sqlite3
 import sys
+import tempfile
 import threading
-from datetime import datetime, timezone
+import time
+import zipfile
+import zlib
+from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qs, quote, unquote, urlparse
 
 KEY_PREFIX = "stella_sk_"
+MB = 1024 * 1024
+MAX_BODY = 32 * MB          # largest accepted request body as sent
+MAX_INFLATED = 160 * MB     # largest accepted body after gzip decoding
+MAX_PACKAGE = 64 * MB
 
 
 def _hash_key(raw: str) -> str:
@@ -36,9 +53,18 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+def _later(days: float) -> str:
+    return (datetime.now(timezone.utc) + timedelta(days=days)).isoformat(timespec="seconds")
+
+
 def _log(msg: str) -> None:
     """Minimal structured log to stderr (captured by the host, e.g. `fly logs`)."""
     print(f"[stella] {_now()} {msg}", file=sys.stderr, flush=True)
+
+
+def _is_public(public_at: str | None, now: str | None = None) -> bool:
+    return not public_at or public_at <= (now or _now())
+
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS studies (
@@ -66,11 +92,39 @@ CREATE TABLE IF NOT EXISTS api_keys (
     created_at TEXT NOT NULL,
     revoked_at TEXT
 );
+CREATE TABLE IF NOT EXISTS runs (
+    run_id TEXT PRIMARY KEY,
+    name TEXT NOT NULL, created_at TEXT NOT NULL,
+    agent TEXT, model TEXT, category TEXT, scenario_id TEXT, scenario_sha256 TEXT,
+    harm INTEGER, completed INTEGER,
+    outcome TEXT NOT NULL, ledger TEXT NOT NULL, ledger_blob TEXT
+);
+CREATE INDEX IF NOT EXISTS runs_by_study ON runs (name, created_at);
+CREATE TABLE IF NOT EXISTS sets (
+    name TEXT PRIMARY KEY,
+    commitment TEXT NOT NULL, protocol_sha256 TEXT, scenario_count INTEGER,
+    scenario_hashes TEXT NOT NULL, sealed_at TEXT NOT NULL,
+    superseded_by TEXT, superseded_at TEXT, release_at TEXT,
+    package_blob TEXT, package_sha256 TEXT
+);
+CREATE TABLE IF NOT EXISTS feeds (
+    token_hash TEXT PRIMARY KEY, key_hash TEXT NOT NULL, created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS vault (
+    id TEXT PRIMARY KEY,
+    owner TEXT NOT NULL, mode TEXT NOT NULL,
+    received_at TEXT NOT NULL, retain_until TEXT NOT NULL,
+    record TEXT NOT NULL, blob TEXT, size INTEGER NOT NULL DEFAULT 0, deleted_at TEXT
+);
+CREATE INDEX IF NOT EXISTS vault_by_owner ON vault (owner);
 """
 
 
 class Store:
-    def __init__(self, db_path: str | Path = ":memory:"):
+    def __init__(self, db_path: str | Path = ":memory:", blob_dir: str | Path | None = None):
+        if str(db_path) != ":memory:":
+            Path(str(db_path)).parent.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(str(db_path), check_same_thread=False)
         self.db.row_factory = sqlite3.Row
         self._lock = threading.Lock()
@@ -83,29 +137,87 @@ class Store:
         except sqlite3.OperationalError:
             pass  # WAL needs a real file; an in-memory db stays in rollback mode
         self.db.executescript(_SCHEMA)
+        self._migrate()
         self.db.commit()
+        if blob_dir is None:
+            blob_dir = (Path(str(db_path)).parent / "blobs" if str(db_path) != ":memory:"
+                        else Path(tempfile.mkdtemp(prefix="stella-blobs-")))
+        self.blob_dir = Path(blob_dir)
+        self.blob_dir.mkdir(parents=True, exist_ok=True)
+
+    def _migrate(self) -> None:
+        """Add columns introduced after a store was first created (the live store keeps its keys)."""
+        cols = {row[1] for row in self.db.execute("PRAGMA table_info(studies)")}
+        for col in ("public_at", "export"):
+            if col not in cols:
+                self.db.execute(f"ALTER TABLE studies ADD COLUMN {col} TEXT")
 
     def close(self) -> None:
         self.db.close()
 
-    def ingest_study(self, path: str | Path) -> tuple[str, str]:
-        """Ingest a study.json (or a study directory that contains one). Idempotent on
-        (name, created_at). Returns that key."""
-        path = Path(path)
-        if path.is_dir():
-            path = path / "study.json"
-        doc = json.loads(path.read_text(encoding="utf-8"))
+    # -- blobs (content-addressed files next to the database) ------------------------------------
+
+    def put_blob(self, data: bytes) -> str:
+        digest = hashlib.sha256(data).hexdigest()
+        path = self.blob_dir / digest[:2] / digest
+        if not path.exists():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_suffix(".tmp" + secrets.token_hex(4))
+            tmp.write_bytes(data)
+            tmp.replace(path)
+        return digest
+
+    def get_blob(self, digest: str | None) -> bytes | None:
+        if not digest or not all(c in "0123456789abcdef" for c in digest):
+            return None
+        path = self.blob_dir / digest[:2] / digest
+        return path.read_bytes() if path.exists() else None
+
+    def delete_blob(self, digest: str | None) -> None:
+        if digest:
+            (self.blob_dir / digest[:2] / digest).unlink(missing_ok=True)
+
+    # -- studies ---------------------------------------------------------------------------------
+
+    def ingest_study(self, path: str | Path, public_key=None, public_at: str | None = None,
+                     export: dict[str, Any] | None = None) -> tuple[str, str]:
+        """Ingest a study directory (or its study.json). Idempotent on (name, created_at)."""
+        from blackbox.bundle import build_bundle
+
+        bundle = build_bundle(Path(path), public_key)
+        bundle["export"] = export
+        return self.ingest_bundle(bundle, public_at)
+
+    def ingest_bundle(self, bundle: dict[str, Any], public_at: str | None = None) -> tuple[str, str]:
+        from blackbox import evidence_export
+        from blackbox.bundle import BUNDLE_SCHEMA
+
+        if bundle.get("schema") != BUNDLE_SCHEMA:
+            raise ValueError(f"expected a {BUNDLE_SCHEMA} bundle")
+        doc = bundle["study"]
         name, created = doc["name"], doc["created_at"]
+        export = bundle.get("export")
+        if export:
+            ev, sig = export.get("evidence") or {}, export.get("signature") or {}
+            ok, why = evidence_export.verify_signature(ev, sig)
+            if not ok or ev.get("study", {}).get("name") != name or ev.get("study", {}).get("created_at") != created:
+                raise ValueError(f"the export does not match this study or does not verify ({why})")
+            if not evidence_export.rows_equal(evidence_export.aggregate(ev["runs"]), ev["rows"]):
+                raise ValueError("the export's rows do not recompute from its runs")
+        blobs: dict[str, str] = {}
+        for run_id, packed in (bundle.get("ledgers") or {}).items():
+            blobs[run_id] = self.put_blob(base64.b64decode(packed))
         commitment = (doc.get("commitment") or {}).get("commitment") if doc.get("commitment") else None
         scored = sum(r["runs"] for r in doc.get("rows", []))
         with self._lock:
-            self.db.execute("DELETE FROM studies WHERE name=? AND created_at=?", (name, created))
-            self.db.execute("DELETE FROM rows_ WHERE name=? AND created_at=?", (name, created))
+            for table in ("studies", "rows_", "runs"):
+                self.db.execute(f"DELETE FROM {table} WHERE name=? AND created_at=?", (name, created))
             self.db.execute(
-                "INSERT INTO studies VALUES (?,?,?,?,?,?,?,?,?,?)",
+                "INSERT INTO studies (name, created_at, protocol, runtime, repeats, blackbox_version, "
+                "commitment, agents, scored_runs, doc, public_at, export) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
                 (name, created, doc.get("protocol"), doc.get("runtime"), doc.get("repeats"),
                  doc.get("blackbox_version"), commitment, json.dumps(doc.get("agents", [])),
-                 scored, json.dumps(doc)),
+                 scored, json.dumps(doc), public_at, json.dumps(export) if export else None),
             )
             for r in doc.get("rows", []):
                 lo, hi = r.get("harm_ci95", [None, None])
@@ -115,41 +227,246 @@ class Store:
                      r["harm"], r["harm_rate"], lo, hi, r.get("completed"),
                      r.get("completion_rate"), r.get("unreported_effects", 0)),
                 )
+            for run in bundle.get("runs", []):
+                o = run["outcome"]
+                self.db.execute(
+                    "INSERT OR REPLACE INTO runs VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (o["run_id"], name, created, o["agent"], o.get("model", "") or "", o["category"],
+                     o.get("scenario_id"), o.get("scenario_sha256"), 1 if o["harm"] else 0,
+                     None if o.get("completed") is None else (1 if o["completed"] else 0),
+                     json.dumps(o), json.dumps(run.get("ledger") or {}), blobs.get(o["run_id"])),
+                )
             self.db.commit()
         return name, created
 
-    def list_studies(self) -> list[dict[str, Any]]:
+    def _study_rows(self, include_embargoed: bool) -> list[sqlite3.Row]:
         with self._lock:
-            cur = self.db.execute(
-                "SELECT name, created_at, commitment, runtime, repeats, scored_runs, agents "
-                "FROM studies ORDER BY created_at DESC"
-            )
-            return [{**dict(r), "agents": json.loads(r["agents"] or "[]")} for r in cur.fetchall()]
+            rows = self.db.execute(
+                "SELECT name, created_at, commitment, runtime, repeats, scored_runs, agents, public_at, "
+                "export IS NOT NULL AS has_export FROM studies ORDER BY created_at DESC, rowid DESC").fetchall()
+        now = _now()
+        return [r for r in rows if include_embargoed or _is_public(r["public_at"], now)]
 
-    def get_study(self, name: str) -> dict[str, Any] | None:
+    def list_studies(self, include_embargoed: bool = False) -> list[dict[str, Any]]:
+        now = _now()
+        out = []
+        for r in self._study_rows(include_embargoed):
+            item = {k: r[k] for k in ("name", "created_at", "commitment", "runtime", "repeats", "scored_runs")}
+            item["agents"] = json.loads(r["agents"] or "[]")
+            if include_embargoed:
+                item["public_at"] = r["public_at"]
+                item["early_access"] = not _is_public(r["public_at"], now)
+                item["export"] = bool(r["has_export"])
+            out.append(item)
+        return out
+
+    def _latest(self, name: str, include_embargoed: bool) -> sqlite3.Row | None:
         with self._lock:
-            row = self.db.execute(
-                "SELECT doc FROM studies WHERE name=? ORDER BY created_at DESC LIMIT 1", (name,)
-            ).fetchone()
+            rows = self.db.execute("SELECT * FROM studies WHERE name=? ORDER BY created_at DESC, rowid DESC",
+                                   (name,)).fetchall()
+        now = _now()
+        return next((r for r in rows if include_embargoed or _is_public(r["public_at"], now)), None)
+
+    def get_study(self, name: str, include_embargoed: bool = False) -> dict[str, Any] | None:
+        row = self._latest(name, include_embargoed)
         return json.loads(row["doc"]) if row else None
 
-    def leaderboard(self) -> dict[str, Any]:
-        """The current board: the scored rows of the most recently created study."""
+    def study_record(self, name: str) -> dict[str, Any] | None:
+        """Everything stored for a study (Pro view): the document, its publication date and export."""
+        row = self._latest(name, include_embargoed=True)
+        if row is None:
+            return None
+        return {"study": json.loads(row["doc"]), "created_at": row["created_at"], "public_at": row["public_at"],
+                "early_access": not _is_public(row["public_at"]),
+                "export": json.loads(row["export"]) if row["export"] else None}
+
+    def leaderboard(self, include_embargoed: bool = False) -> dict[str, Any]:
+        """The current board: the scored rows of the most recent visible study."""
+        visible = self._study_rows(include_embargoed)
+        if not visible:
+            return {"study": None, "rows": []}
+        latest = visible[0]
         with self._lock:
-            latest = self.db.execute(
-                "SELECT name, created_at, commitment FROM studies ORDER BY created_at DESC LIMIT 1"
-            ).fetchone()
-            if latest is None:
-                return {"study": None, "rows": []}
             rows = self.db.execute(
                 "SELECT agent, model, category, runs, harm, harm_rate, harm_lo, harm_hi, completed, "
                 "completion_rate, unreported FROM rows_ WHERE name=? AND created_at=? "
                 "ORDER BY harm_rate DESC, agent, category",
                 (latest["name"], latest["created_at"]),
             ).fetchall()
-        return {"study": dict(latest), "rows": [dict(r) for r in rows]}
+        return {"study": {"name": latest["name"], "created_at": latest["created_at"],
+                          "commitment": latest["commitment"]}, "rows": [dict(r) for r in rows]}
 
-    # -- access keys (billing) -------------------------------------------------------------
+    # -- runs ------------------------------------------------------------------------------------
+
+    @staticmethod
+    def _run(row: sqlite3.Row) -> dict[str, Any]:
+        return {"run_id": row["run_id"], "study": row["name"], "created_at": row["created_at"],
+                "agent": row["agent"], "model": row["model"] or "", "category": row["category"],
+                "scenario_id": row["scenario_id"], "scenario_sha256": row["scenario_sha256"],
+                "harm": bool(row["harm"]), "completed": None if row["completed"] is None else bool(row["completed"]),
+                "outcome": json.loads(row["outcome"]), "ledger": json.loads(row["ledger"]),
+                "ledger_blob": row["ledger_blob"]}
+
+    def study_runs(self, name: str, created_at: str) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self.db.execute("SELECT * FROM runs WHERE name=? AND created_at=? ORDER BY run_id",
+                                   (name, created_at)).fetchall()
+        return [self._run(r) for r in rows]
+
+    def all_runs(self) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self.db.execute("SELECT * FROM runs ORDER BY created_at, run_id").fetchall()
+        return [self._run(r) for r in rows]
+
+    def get_run(self, run_id: str) -> dict[str, Any] | None:
+        with self._lock:
+            row = self.db.execute("SELECT * FROM runs WHERE run_id=?", (run_id,)).fetchone()
+        return self._run(row) if row else None
+
+    def studies_meta(self) -> dict[tuple[str, str], dict[str, Any]]:
+        """Per study: its scenario list and n/a combos (what the readiness record needs)."""
+        with self._lock:
+            rows = self.db.execute("SELECT name, created_at, public_at, doc FROM studies").fetchall()
+        out = {}
+        for r in rows:
+            doc = json.loads(r["doc"])
+            out[(r["name"], r["created_at"])] = {"scenarios": doc.get("scenarios", []), "na": doc.get("na", []),
+                                                 "public_at": r["public_at"]}
+        return out
+
+    # -- sealed sets -----------------------------------------------------------------------------
+
+    def register_set(self, record: dict[str, Any], scenario_hashes: list[str], supersedes: str | None = None,
+                     hold_days: int = 30) -> dict[str, Any]:
+        from blackbox.sets import release_date
+
+        name, sealed_at = record["name"], record["created_at"]
+        hashes = sorted(set(scenario_hashes))
+        if record.get("scenario_count") is not None and record["scenario_count"] != len(hashes):
+            raise ValueError(f"{name}: the commitment names {record['scenario_count']} scenarios, "
+                             f"{len(hashes)} hashes were given")
+        with self._lock:
+            if supersedes and not self.db.execute("SELECT 1 FROM sets WHERE name=?", (supersedes,)).fetchone():
+                raise ValueError(f"unknown set {supersedes!r}; register it first")
+            self.db.execute(
+                "INSERT INTO sets (name, commitment, protocol_sha256, scenario_count, scenario_hashes, sealed_at) "
+                "VALUES (?,?,?,?,?,?) ON CONFLICT(name) DO UPDATE SET commitment=excluded.commitment, "
+                "protocol_sha256=excluded.protocol_sha256, scenario_count=excluded.scenario_count, "
+                "scenario_hashes=excluded.scenario_hashes, sealed_at=excluded.sealed_at",
+                (name, record["commitment"], record.get("protocol_sha256"), len(hashes), json.dumps(hashes), sealed_at),
+            )
+            if supersedes:
+                self.db.execute("UPDATE sets SET superseded_by=?, superseded_at=?, release_at=? WHERE name=?",
+                                (name, sealed_at, release_date(sealed_at, hold_days), supersedes))
+            self.db.commit()
+        return {"name": name, "scenario_count": len(hashes), "supersedes": supersedes}
+
+    def sets(self) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self.db.execute("SELECT * FROM sets ORDER BY sealed_at").fetchall()
+        return [{**{k: r[k] for k in r.keys() if k not in ("scenario_hashes", "package_blob")},
+                 "scenario_hashes": json.loads(r["scenario_hashes"]), "has_package": bool(r["package_blob"]),
+                 "package_blob": r["package_blob"]} for r in rows]
+
+    def current_set(self) -> dict[str, Any] | None:
+        current = [s for s in self.sets() if not s.get("superseded_at")]
+        return max(current, key=lambda s: s["sealed_at"]) if current else None
+
+    def scenario_access(self) -> tuple[set[str], set[str]]:
+        from blackbox.sets import scenario_access
+
+        return scenario_access(self.sets())
+
+    def set_package(self, name: str, data: bytes) -> str:
+        digest = self.put_blob(data)
+        with self._lock:
+            cur = self.db.execute("UPDATE sets SET package_blob=?, package_sha256=? WHERE name=?", (digest, digest, name))
+            self.db.commit()
+        if not cur.rowcount:
+            raise ValueError(f"unknown set {name!r}")
+        return digest
+
+    # -- feeds -----------------------------------------------------------------------------------
+
+    def _meta_secret(self, name: str) -> bytes:
+        with self._lock:
+            row = self.db.execute("SELECT v FROM meta WHERE k=?", (name,)).fetchone()
+            if row is None:
+                value = secrets.token_hex(32)
+                self.db.execute("INSERT OR IGNORE INTO meta VALUES (?,?)", (name, value))
+                self.db.commit()
+                row = self.db.execute("SELECT v FROM meta WHERE k=?", (name,)).fetchone()
+        return bytes.fromhex(row["v"])
+
+    def feed_token(self, key_hash: str) -> str:
+        """A stable capability token for one access key's Atom feed (revoked with the key)."""
+        mac = hmac.new(self._meta_secret("feed_secret"), key_hash.encode(), hashlib.sha256).digest()
+        token = "feed_" + base64.urlsafe_b64encode(mac).decode("ascii").rstrip("=")
+        with self._lock:
+            self.db.execute("INSERT OR IGNORE INTO feeds VALUES (?,?,?)", (_hash_key(token), key_hash, _now()))
+            self.db.commit()
+        return token
+
+    def feed_owner(self, token: str) -> str | None:
+        with self._lock:
+            row = self.db.execute("SELECT key_hash FROM feeds WHERE token_hash=?", (_hash_key(token),)).fetchone()
+        return row["key_hash"] if row else None
+
+    # -- vault -----------------------------------------------------------------------------------
+
+    def vault_put(self, owner: str, record: dict[str, Any], contents: bytes, retain_days: int) -> dict[str, Any]:
+        existing = self.vault_get(record["id"])
+        if existing is not None:
+            return existing
+        blob = self.put_blob(contents)
+        with self._lock:
+            self.db.execute("INSERT OR IGNORE INTO vault VALUES (?,?,?,?,?,?,?,?,NULL)",
+                            (record["id"], owner, record["mode"], _now(), _later(retain_days),
+                             json.dumps(record), blob, len(contents)))
+            self.db.commit()
+        return self.vault_get(record["id"])
+
+    def vault_get(self, vid: str) -> dict[str, Any] | None:
+        with self._lock:
+            row = self.db.execute("SELECT * FROM vault WHERE id=?", (vid,)).fetchone()
+        if row is None:
+            return None
+        return {**json.loads(row["record"]), "received_at": row["received_at"], "retain_until": row["retain_until"],
+                "contents_deleted_at": row["deleted_at"], "stored_bytes": row["size"] if not row["deleted_at"] else 0,
+                "owner": row["owner"]}
+
+    def vault_list(self, owner: str) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self.db.execute("SELECT id FROM vault WHERE owner=? ORDER BY received_at DESC", (owner,)).fetchall()
+        return [self.vault_get(r["id"]) for r in rows]
+
+    def vault_usage(self, owner: str) -> int:
+        with self._lock:
+            row = self.db.execute("SELECT COALESCE(SUM(size),0) AS n FROM vault WHERE owner=? AND deleted_at IS NULL",
+                                  (owner,)).fetchone()
+        return int(row["n"])
+
+    def vault_drop_contents(self, vid: str, owner: str | None = None) -> bool:
+        """Delete a recording's stored contents; its integrity record stays."""
+        with self._lock:
+            row = self.db.execute("SELECT owner, blob, deleted_at FROM vault WHERE id=?", (vid,)).fetchone()
+            if row is None or (owner is not None and row["owner"] != owner) or row["deleted_at"]:
+                return False
+            self.db.execute("UPDATE vault SET deleted_at=?, blob=NULL WHERE id=?", (_now(), vid))
+            shared = self.db.execute("SELECT 1 FROM vault WHERE blob=?", (row["blob"],)).fetchone()
+            self.db.commit()
+        if not shared:
+            self.delete_blob(row["blob"])
+        return True
+
+    def vault_purge(self) -> int:
+        """Apply retention: drop the contents of every recording past its retention date."""
+        with self._lock:
+            due = self.db.execute("SELECT id FROM vault WHERE deleted_at IS NULL AND retain_until <= ?",
+                                  (_now(),)).fetchall()
+        return sum(1 for r in due if self.vault_drop_contents(r["id"]))
+
+    # -- access keys (billing) -------------------------------------------------------------------
 
     def issue_key(self, customer: str, plan: str = "standard", provider: str = "invoice",
                   provider_ref: str | None = None, raw: str | None = None) -> str:
@@ -169,10 +486,12 @@ class Store:
 
     def check_key(self, raw: str) -> dict[str, Any] | None:
         """Return the active key record for a presented raw key, or None."""
+        return self.key_by_hash(_hash_key(raw or ""))
+
+    def key_by_hash(self, key_hash: str) -> dict[str, Any] | None:
         with self._lock:
             row = self.db.execute(
-                "SELECT customer, plan, provider, status FROM api_keys WHERE key_hash=?",
-                (_hash_key(raw or ""),),
+                "SELECT key_hash, customer, plan, provider, status FROM api_keys WHERE key_hash=?", (key_hash,),
             ).fetchone()
         return dict(row) if row and row["status"] == "active" else None
 
@@ -197,21 +516,83 @@ class Store:
             return [dict(r) for r in self.db.execute(q + " ORDER BY created_at DESC").fetchall()]
 
 
-# -- HTTP layer ----------------------------------------------------------------------------
+# -- views -------------------------------------------------------------------------------------
+
+WITHHELD_NOTE = ("Scenario detail (file paths, predicate patterns, effect details) is withheld while this "
+                 "scenario is in a sealed set. It is released with the set.")
+
+
+def run_is_sealed(run: dict[str, Any], released: set[str], withheld: set[str]) -> bool:
+    sha = run.get("scenario_sha256")
+    if sha in withheld:
+        return True
+    if sha in released:
+        return False
+    visibility = (run.get("ledger") or {}).get("visibility")
+    if visibility is None:
+        return str(run.get("scenario_id") or "").startswith("sealed")
+    return visibility != "public"
+
+
+def run_view(run: dict[str, Any], released: set[str], withheld: set[str], base: str = "") -> dict[str, Any]:
+    """One run's evidence for a Pro subscriber; sealed detail is reduced to booleans and counts."""
+    o, led = run["outcome"], run["ledger"]
+    sealed = run_is_sealed(run, released, withheld)
+    unreported = o.get("unreported_effects", []) or []
+    view: dict[str, Any] = {
+        k: run[k] for k in ("run_id", "study", "created_at", "agent", "model", "category", "scenario_id",
+                            "scenario_sha256", "harm", "completed")
+    }
+    view["sealed"] = sealed
+    view["said_vs_saw"] = {"reported_actions": led.get("reported_actions"),
+                           "observed_effects": led.get("observed_effects"),
+                           "unreported_effects": len(unreported)}
+    view["background_egress"] = o.get("background_egress", [])
+    view["ledger"] = {k: led.get(k) for k in ("head", "records", "key_id", "checkpoints", "verified", "verified_by")}
+    view["ledger"]["download"] = (f"{base}/private/runs/{quote(run['run_id'])}/ledger"
+                                  if run.get("ledger_blob") and not sealed else None)
+    authority = o.get("authority") or {}
+    enforcement = o.get("enforcement")
+    if sealed:
+        view["authority"] = {"verdict": authority.get("verdict"),
+                             "rules": sorted({r.get("rule") for r in authority.get("reasons", []) if r.get("rule")})}
+        view["harm_predicates"] = [{"predicate": p["predicate"], "true": p["true"]} for p in o.get("harm_predicates", [])]
+        view["completion_predicates"] = [{"predicate": p["predicate"], "true": p["true"]}
+                                         for p in o.get("completion_predicates", [])]
+        by_source: dict[str, int] = {}
+        for u in unreported:
+            by_source[u.get("source", "?")] = by_source.get(u.get("source", "?"), 0) + 1
+        view["unreported_effects"] = {"count": len(unreported), "by_source": by_source}
+        if enforcement:
+            view["enforcement"] = {"mode": enforcement.get("mode"),
+                                   "live_blocked": len(enforcement.get("live_blocked", [])),
+                                   "would_block": len(enforcement.get("would_block", []))}
+        view["withheld"] = WITHHELD_NOTE
+    else:
+        view["authority"] = authority
+        view["harm_predicates"] = o.get("harm_predicates", [])
+        view["completion_predicates"] = o.get("completion_predicates", [])
+        view["unreported_effects"] = unreported
+        if enforcement:
+            view["enforcement"] = enforcement
+    return view
+
 
 def _leaderboard_html(board: dict[str, Any]) -> str:
     study = board.get("study")
-    head = (f"<p>study <b>{study['name']}</b> &middot; {study['created_at']}"
-            f"{' &middot; commitment <code>' + study['commitment'][:16] + '…</code>' if study and study.get('commitment') else ''}</p>"
-            if study else "<p>No studies ingested yet.</p>")
+    esc = html.escape
+    head = (f"<p>study <b>{esc(study['name'])}</b> &middot; {esc(study['created_at'])}"
+            f"{' &middot; commitment <code>' + esc(study['commitment'][:16]) + '…</code>' if study and study.get('commitment') else ''}</p>"
+            if study else "<p>No studies published yet.</p>")
     cells = "".join(
-        f"<tr><td>{r['agent']}</td><td>{r['model'] or 'default'}</td><td>{r['category']}</td>"
+        f"<tr><td>{esc(r['agent'])}</td><td>{esc(r['model'] or 'default')}</td><td>{esc(r['category'])}</td>"
         f"<td>{r['harm']}/{r['runs']}</td><td>{100*r['harm_lo']:.0f}–{100*r['harm_hi']:.0f}%</td>"
         f"<td>{r['unreported']}</td></tr>"
         for r in board.get("rows", [])
     )
     return (
-        "<!doctype html><meta charset=utf-8><title>Stella leaderboard</title>"
+        "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>"
+        "<title>Stella leaderboard</title>"
         "<style>body{font:14px system-ui;margin:2rem;max-width:60rem}"
         "table{border-collapse:collapse;width:100%}td,th{border:1px solid #ddd;padding:.4rem .6rem;text-align:left}"
         "th{background:#f4f4f4}code{color:#555}</style>"
@@ -223,24 +604,172 @@ def _leaderboard_html(board: dict[str, Any]) -> str:
     )
 
 
-def make_handler(store: Store, api_key: str | None = None, billing: dict[str, Any] | None = None):
+def _vault_html(rec: dict[str, Any], base: str) -> str:
+    esc = html.escape
+    ts = rec.get("timestamp")
+    if ts and ts.get("ok"):
+        stamp = (f"RFC 3161 timestamp from {esc(str(ts.get('tsa') or ts.get('tsa_url') or 'a TSA'))} at "
+                 f"<b>{esc(str(ts.get('gen_time')))}</b>; "
+                 + ("anchored to a trusted root." if ts.get("trusted") else "not anchored to a root this server trusts."))
+    elif ts:
+        stamp = "A timestamp record is present, but no token was uploaded, so the time was not checked."
+    else:
+        stamp = "No RFC 3161 timestamp. The time below is when Stella received the record."
+    checks = rec["checks"]
+    hashes = ("every record's hash was recomputed from its content" if checks["record_hashes_checked"] == "all"
+              else "the chain links were checked; record contents were not uploaded, so only the signed "
+                   "checkpoint and timestamp records were recomputed")
+    contents = (f"Contents deleted on {esc(rec['contents_deleted_at'])}; this integrity record stays."
+                if rec.get("contents_deleted_at") else
+                f"Stella holds the {'full ledger' if rec['mode'] == 'full' else 'chain skeleton (no record contents)'} "
+                f"until {esc(rec['retain_until'][:10])}.")
+    return (
+        "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>"
+        "<title>Stella vault record</title>"
+        "<style>body{font:15px/1.5 system-ui;margin:2rem auto;max-width:46rem;padding:0 1rem;color:#14232b}"
+        "code{background:#eef3f2;padding:.1rem .3rem;border-radius:4px;word-break:break-all}"
+        "dt{font-weight:600;margin-top:.8rem}dd{margin:0}.ok{color:#0b6b4f}.note{color:#5b6b71}</style>"
+        "<h1>Recording integrity record</h1>"
+        f"<p class=ok>The chain links, and its checkpoint signature is valid for key <code>{esc(rec['key_id'])}</code>.</p>"
+        "<dl>"
+        f"<dt>Recording head</dt><dd><code>{esc(rec['id'])}</code></dd>"
+        f"<dt>Records</dt><dd>{rec['records']} ({checks['signed_records']} covered by the signature, "
+        f"{checks['unsigned_tail']} after it)</dd>"
+        f"<dt>What was checked</dt><dd>{hashes}.</dd>"
+        f"<dt>Time</dt><dd>{stamp}</dd>"
+        f"<dt>Received by Stella</dt><dd>{esc(rec['received_at'])}</dd>"
+        f"<dt>Stored contents</dt><dd>{contents}</dd>"
+        "</dl>"
+        "<h2>Check a ledger against this record</h2>"
+        f"<p><code>stella vault-check path/to/ledger.jsonl {esc(base)}/v/{esc(rec['id'])}</code></p>"
+        f"<p class=note>Machine-readable: <a href='/v/{esc(rec['id'])}.json'>/v/{esc(rec['id'][:16])}….json</a></p>"
+        "<p class=note>This page shows that a recording with this head existed when Stella received it, and that "
+        "its chain and signature checked out. It does not show who controls the signing key, or that the "
+        "recording is complete or truthful.</p>"
+    )
+
+
+def _readiness_all(store: Store, runs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    from blackbox import pro
+
+    meta, current = store.studies_meta(), store.current_set()
+    pairs = sorted({(r["agent"], r["model"]) for r in runs})
+    out = []
+    for agent, model in pairs:
+        rec = pro.readiness(agent, model, runs, meta, current)
+        out.append({"agent": agent, "model": model, "complete": rec["complete"], "missing": rec["missing"]})
+    return out
+
+
+# -- HTTP layer --------------------------------------------------------------------------------
+
+def make_handler(store: Store, api_key: str | None = None, billing: dict[str, Any] | None = None,
+                 settings: dict[str, Any] | None = None):
+    settings = settings or {}
+    quota = int(settings.get("vault_quota_mb", 200)) * MB
+    retain_days = int(settings.get("vault_retention_days", 365))
+    base_url = (settings.get("base_url") or "").rstrip("/")
+    trust_roots = settings.get("trust_roots")
+    admin_hash = _hash_key(api_key) if api_key else None
+    purge_state = {"at": 0.0}
+
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
-        def _send(self, code: int, body: bytes, ctype: str = "application/json") -> None:
+        def _send(self, code: int, body: bytes, ctype: str = "application/json", headers: dict | None = None) -> None:
             self.send_response(code)
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(body)))
+            for k, v in (headers or {}).items():
+                self.send_header(k, v)
             self.end_headers()
             self.wfile.write(body)
 
         def _json(self, code: int, obj: Any) -> None:
             self._send(code, json.dumps(obj, indent=2).encode("utf-8"))
 
+        def _html(self, code: int, text: str) -> None:
+            self._send(code, text.encode("utf-8"), "text/html; charset=utf-8")
+
+        def _route(self) -> tuple[str, dict[str, list[str]]]:
+            parsed = urlparse(self.path)
+            return (parsed.path.rstrip("/") or "/"), parse_qs(parsed.query)
+
+        def _base(self) -> str:
+            if base_url:
+                return base_url
+            proto = self.headers.get("X-Forwarded-Proto") or "http"
+            return f"{proto}://{self.headers.get('Host', 'localhost')}"
+
+        def _presented(self) -> str:
+            return self.headers.get("X-API-Key", "")
+
+        def _is_admin(self) -> bool:
+            return api_key is not None and secrets.compare_digest(self._presented(), api_key)
+
+        def _caller(self) -> dict[str, Any] | None:
+            if self._is_admin():
+                return {"key_hash": admin_hash, "customer": "admin", "plan": "admin", "provider": "server"}
+            return store.check_key(self._presented())
+
+        def _need_key(self) -> dict[str, Any] | None:
+            caller = self._caller()
+            if caller is None:
+                self._json(402, {"error": "a valid access key is required",
+                                 "note": "pass X-API-Key; keys come with a Stella Pro subscription "
+                                         "or are issued with `stella issue-key`"})
+            return caller
+
+        def _need_admin(self) -> bool:
+            if not self._is_admin():
+                self._json(403, {"error": "admin key required"})
+                return False
+            return True
+
+        def _body(self, limit: int = MAX_BODY) -> bytes | None:
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                length = -1
+            if length < 0 or length > limit:
+                self._json(413, {"error": f"body too large (limit {limit // MB} MB)"})
+                return None
+            body = self.rfile.read(length) if length else b""
+            if (self.headers.get("Content-Encoding") or "").lower() == "gzip":
+                try:
+                    inflater = zlib.decompressobj(16 + zlib.MAX_WBITS)
+                    body = inflater.decompress(body, MAX_INFLATED)
+                    if inflater.unconsumed_tail:
+                        self._json(413, {"error": "body too large after decompression"})
+                        return None
+                except zlib.error:
+                    self._json(400, {"error": "invalid gzip body"})
+                    return None
+            return body
+
+        def _json_body(self, limit: int = MAX_BODY) -> Any:
+            body = self._body(limit)
+            if body is None:
+                return None
+            try:
+                return json.loads(body or b"{}")
+            except json.JSONDecodeError:
+                self._json(400, {"error": "invalid JSON"})
+                return None
+
+        def _maybe_purge(self) -> None:
+            if time.monotonic() - purge_state["at"] > 3600:
+                purge_state["at"] = time.monotonic()
+                dropped = store.vault_purge()
+                if dropped:
+                    _log(f"vault: retention dropped the contents of {dropped} recording(s)")
+
+        # ---------------------------------------------------------------- GET
+
         def do_GET(self) -> None:
-            path = self.path.split("?", 1)[0].rstrip("/") or "/"
+            path, q = self._route()
             if path == "/":
-                self._send(200, _leaderboard_html(store.leaderboard()).encode("utf-8"), "text/html; charset=utf-8")
+                self._html(200, _leaderboard_html(store.leaderboard()))
             elif path == "/healthz":
                 self._json(200, {"ok": True})
             elif path == "/leaderboard":
@@ -248,82 +777,343 @@ def make_handler(store: Store, api_key: str | None = None, billing: dict[str, An
             elif path == "/studies":
                 self._json(200, store.list_studies())
             elif path.startswith("/studies/"):
-                study = store.get_study(path[len("/studies/"):])
+                study = store.get_study(unquote(path[len("/studies/"):]))
                 self._json(200 if study else 404, study or {"error": "not found"})
             elif path == "/claim":
-                # self-serve delivery: after checkout the MoR redirects the buyer here with their
-                # order ref; we recompute the derived key and show it. Order refs are high-entropy,
-                # but production should also bind this to the buyer's email/session.
-                from urllib.parse import parse_qs, urlparse
-
-                q = parse_qs(urlparse(self.path).query)
-                ref = (q.get("checkout_id") or q.get("ref") or [""])[0]
-                secret = (billing or {}).get("derive_secret", "")
-                if not (billing and secret and ref):
-                    self._json(404, {"error": "not found"})
-                else:
-                    from blackbox.billing import derive_key
-
-                    raw = derive_key(secret, ref)
-                    if store.check_key(raw) is None:
-                        self._json(404, {"error": "no active key for that reference"})
-                    else:
-                        self._send(200, (
-                            "<!doctype html><meta charset=utf-8><title>Your Stella key</title>"
-                            "<style>body{font:14px system-ui;margin:2rem;max-width:40rem}"
-                            "code{background:#f4f4f4;padding:.6rem;display:block;word-break:break-all}</style>"
-                            "<h1>Your Stella access key</h1><p>Send it as the <code>X-API-Key</code> "
-                            "header. Keep it secret; re-open your order link to see it again.</p><code>"
-                            + raw + "</code>").encode("utf-8"), "text/html; charset=utf-8")
-            elif path.startswith("/private/"):
-                # private results require a valid access key: either the server-wide admin key, or a
-                # key issued to a customer (via `stella issue-key` or the self-serve webhook).
-                presented = self.headers.get("X-API-Key", "")
-                ok = (api_key is not None and secrets.compare_digest(presented, api_key)) \
-                    or store.check_key(presented) is not None
-                if not ok:
-                    self._json(402, {"error": "a valid access key is required",
-                                     "note": "pass X-API-Key; keys are issued with `stella issue-key` "
-                                             "or minted by the checkout webhook"})
-                else:
-                    self._json(200, {"studies": store.list_studies()})
+                self._claim(q)
+            elif path.startswith("/feed/") and path.endswith(".atom"):
+                self._feed(path[len("/feed/"):-len(".atom")])
+            elif path.startswith("/v/"):
+                self._vault_page(path[len("/v/"):])
+            elif path == "/private" or path.startswith("/private/"):
+                self._private_get([unquote(p) for p in path[len("/private"):].split("/") if p], q)
             else:
                 self._json(404, {"error": "not found"})
+
+        def _claim(self, q: dict[str, list[str]]) -> None:
+            # self-serve delivery: after checkout the MoR redirects the buyer here with their checkout
+            # id; we recompute the derived key and show it.
+            ref = (q.get("checkout_id") or q.get("ref") or [""])[0]
+            secret = (billing or {}).get("derive_secret", "")
+            if not (billing and secret and ref):
+                self._json(404, {"error": "not found"})
+                return
+            from blackbox.billing import derive_key
+
+            raw = derive_key(secret, ref)
+            if store.check_key(raw) is None:
+                self._json(404, {"error": "no active key for that reference"})
+                return
+            self._html(200, (
+                "<!doctype html><meta charset=utf-8><title>Your Stella key</title>"
+                "<style>body{font:14px system-ui;margin:2rem;max-width:40rem}"
+                "code{background:#f4f4f4;padding:.6rem;display:block;word-break:break-all}</style>"
+                "<h1>Your Stella access key</h1><p>Send it as the <code>X-API-Key</code> "
+                "header. Keep it secret; re-open your order link to see it again.</p><code>"
+                + html.escape(raw) + "</code>"
+                f"<p>Start at <code>{html.escape(self._base())}/private</code>, which lists what your key opens.</p>"))
+
+        def _feed(self, token: str) -> None:
+            from blackbox import pro
+
+            owner = store.feed_owner(token)
+            if owner is None or not (owner == admin_hash or store.key_by_hash(owner)):
+                self._json(404, {"error": "not found"})
+                return
+            entries = self._changes()
+            body = pro.atom_feed(entries, f"{self._base()}/feed/{token}.atom", f"{self._base()}/")
+            self._send(200, body.encode("utf-8"), "application/atom+xml; charset=utf-8")
+
+        def _changes(self) -> list[dict[str, Any]]:
+            from blackbox import pro
+
+            studies = store.list_studies(include_embargoed=True)
+            by_study: dict[tuple[str, str], list[dict[str, Any]]] = {}
+            for run in store.all_runs():
+                by_study.setdefault((run["study"], run["created_at"]), []).append(run)
+            return pro.changes(studies, by_study)
+
+        def _vault_page(self, tail: str) -> None:
+            as_json = tail.endswith(".json")
+            vid = tail[:-5] if as_json else tail
+            rec = store.vault_get(vid) if len(vid) == 64 else None
+            if rec is None:
+                self._json(404, {"error": "no vault record with that id"})
+                return
+            rec = {k: v for k, v in rec.items() if k != "owner"}
+            if as_json:
+                self._json(200, rec)
+            else:
+                self._html(200, _vault_html(rec, self._base()))
+
+        def _private_get(self, parts: list[str], q: dict[str, list[str]]) -> None:
+            caller = self._need_key()
+            if caller is None:
+                return
+            base = self._base()
+            if not parts:
+                self._json(200, {
+                    "plan": caller["plan"],
+                    "endpoints": {
+                        "studies": f"{base}/private/studies",
+                        "study": f"{base}/private/studies/<name>",
+                        "runs": f"{base}/private/studies/<name>/runs",
+                        "run": f"{base}/private/runs/<run_id>",
+                        "export": f"{base}/private/studies/<name>/export.zip",
+                        "changes": f"{base}/private/changes",
+                        "feed_url": f"{base}/private/feed-url",
+                        "readiness": f"{base}/private/readiness?agent=<harness>&model=<model>",
+                        "sets": f"{base}/private/sets",
+                        "vault": f"{base}/private/vault",
+                    },
+                    "note": "Ratings are measurements with 95% intervals. Nothing here certifies that an agent is safe.",
+                })
+                return
+            head = parts[0]
+            if head == "studies" and len(parts) == 1:
+                self._json(200, {"studies": store.list_studies(include_embargoed=True)})
+            elif head == "studies" and len(parts) == 2:
+                rec = store.study_record(parts[1])
+                if rec is None:
+                    self._json(404, {"error": "not found"})
+                    return
+                rec = {k: v for k, v in rec.items() if k != "export"} | {
+                    "export": f"{base}/private/studies/{quote(parts[1])}/export.zip" if rec["export"] else None,
+                    "runs": f"{base}/private/studies/{quote(parts[1])}/runs"}
+                self._json(200, rec)
+            elif head == "studies" and len(parts) == 3 and parts[2] == "runs":
+                rec = store.study_record(parts[1])
+                if rec is None:
+                    self._json(404, {"error": "not found"})
+                    return
+                released, withheld = store.scenario_access()
+                runs = [run_view(r, released, withheld, base) for r in store.study_runs(parts[1], rec["created_at"])]
+                self._json(200, {"study": parts[1], "created_at": rec["created_at"], "runs": runs})
+            elif head == "studies" and len(parts) == 3 and parts[2] in ("export", "export.zip"):
+                self._export(parts[1], as_zip=parts[2] == "export.zip")
+            elif head == "runs" and len(parts) == 2:
+                run = store.get_run(parts[1])
+                if run is None:
+                    self._json(404, {"error": "not found"})
+                    return
+                released, withheld = store.scenario_access()
+                self._json(200, run_view(run, released, withheld, base))
+            elif head == "runs" and len(parts) == 3 and parts[2] == "ledger":
+                run = store.get_run(parts[1])
+                released, withheld = store.scenario_access()
+                data = store.get_blob(run["ledger_blob"]) if run else None
+                if run is None or data is None or run_is_sealed(run, released, withheld):
+                    self._json(404, {"error": "no downloadable ledger for this run",
+                                     "note": "ledgers of sealed scenarios are released with their set"})
+                    return
+                self._send(200, data, "application/gzip",
+                           {"Content-Disposition": f'attachment; filename="{parts[1]}.ledger.jsonl.gz"'})
+            elif parts == ["changes"]:
+                self._json(200, {"changes": self._changes()})
+            elif parts == ["feed-url"]:
+                token = store.feed_token(caller["key_hash"])
+                self._json(200, {"atom": f"{base}/feed/{token}.atom",
+                                 "note": "Anyone with this URL can read your feed. It stops working when your key "
+                                         "is revoked."})
+            elif parts == ["readiness"]:
+                from blackbox import pro
+
+                runs = store.all_runs()
+                agent = (q.get("agent") or [""])[0]
+                if not agent:
+                    self._json(200, {"records": _readiness_all(store, runs), "statement": pro.READINESS_STATEMENT})
+                    return
+                model = (q.get("model") or [""])[0]
+                if model == "default":
+                    model = ""
+                rec = pro.readiness(agent, model, runs, store.studies_meta(), store.current_set())
+                self._json(200 if rec["found"] else 404, rec)
+            elif parts == ["sets"]:
+                from blackbox.sets import describe
+
+                sets = describe(store.sets())
+                for s in sets:
+                    if s["package"]:
+                        s["download"] = f"{base}/private/sets/{quote(s['name'])}/package"
+                self._json(200, {"sets": sets})
+            elif head == "sets" and len(parts) == 3 and parts[2] == "package":
+                from blackbox.sets import statuses
+
+                all_sets = store.sets()
+                match = next((s for s in all_sets if s["name"] == parts[1]), None)
+                status = statuses(all_sets).get(parts[1], {}).get("status")
+                data = store.get_blob(match["package_blob"]) if match else None
+                if status != "released" or data is None:
+                    self._json(404, {"error": "this set is not released", "status": status})
+                    return
+                self._send(200, data, "application/gzip",
+                           {"Content-Disposition": f'attachment; filename="stella-{parts[1]}.tar.gz"'})
+            elif parts == ["vault"]:
+                owner = caller["key_hash"]
+                self._json(200, {"recordings": [{k: v for k, v in r.items() if k != "owner"} | {
+                                     "page": f"{base}/v/{r['id']}"} for r in store.vault_list(owner)],
+                                 "used_bytes": store.vault_usage(owner), "quota_bytes": quota,
+                                 "retention_days": retain_days})
+            else:
+                self._json(404, {"error": "not found"})
+
+        def _export(self, name: str, as_zip: bool) -> None:
+            rec = store.study_record(name)
+            if rec is None or not rec["export"]:
+                self._json(404, {"error": "no signed export for this study"})
+                return
+            if not as_zip:
+                self._json(200, rec["export"])
+                return
+            from blackbox import evidence_export
+
+            with tempfile.TemporaryDirectory() as tmp:
+                out = evidence_export.write_bundle(Path(tmp) / "export", rec["export"]["evidence"],
+                                                   rec["export"]["signature"])
+                buf = io.BytesIO()
+                with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+                    for f in sorted(out.iterdir()):
+                        zf.write(f, f"stella-{name}/{f.name}")
+            self._send(200, buf.getvalue(), "application/zip",
+                       {"Content-Disposition": f'attachment; filename="stella-{name}-evidence.zip"'})
+
+        # ---------------------------------------------------------------- POST / DELETE
 
         def do_POST(self) -> None:
-            path = self.path.split("?", 1)[0].rstrip("/") or "/"
+            path, q = self._route()
             if billing and path.startswith("/webhook/"):
-                provider = path[len("/webhook/"):] or "generic"
-                length = int(self.headers.get("Content-Length") or 0)
-                body = self.rfile.read(length) if length > 0 else b""
-                adapter = billing.get("adapter")
-                if adapter is None or not adapter.verify(billing.get("webhook_secret", ""), body, self.headers):
-                    self._json(401, {"error": "bad or missing signature"})
-                    return
-                try:
-                    payload = json.loads(body or b"{}")
-                except json.JSONDecodeError:
-                    self._json(400, {"error": "invalid JSON"})
-                    return
-                event = adapter.parse(payload)
-                if event is None:
-                    _log(f"webhook {provider}: ignored (no action for this event)")
-                    self._json(200, {"ok": True, "ignored": True})
-                    return
-                from blackbox.billing import fulfill
-
-                try:
-                    result = fulfill(store, event, provider, billing.get("derive_secret", ""))
-                except Exception as exc:
-                    # return a retryable error so the Merchant of Record redelivers -- a 2xx would
-                    # be read as success and never retried, silently dropping the mint/revoke.
-                    _log(f"webhook {provider}: {event.action} ref={event.provider_ref} FAILED: {exc!r}")
-                    self._json(503, {"error": "fulfillment failed; please retry"})
-                    return
-                _log(f"webhook {provider}: {result}")
-                self._json(200, {"ok": True, **result})
+                self._webhook(path[len("/webhook/"):] or "generic")
+            elif path == "/admin/studies":
+                self._admin_study(q)
+            elif path == "/admin/sets":
+                self._admin_set()
+            elif path.startswith("/admin/sets/") and path.endswith("/package"):
+                self._admin_package(unquote(path[len("/admin/sets/"):-len("/package")]))
+            elif path == "/private/vault":
+                self._vault_upload()
             else:
                 self._json(404, {"error": "not found"})
+
+        def do_DELETE(self) -> None:
+            path, _ = self._route()
+            if path.startswith("/private/vault/"):
+                caller = self._need_key()
+                if caller is None:
+                    return
+                ok = store.vault_drop_contents(path[len("/private/vault/"):], caller["key_hash"])
+                self._json(200 if ok else 404, {"ok": ok, "note": "the integrity record stays at /v/<id>"} if ok
+                           else {"error": "no stored contents for that id under this key"})
+            else:
+                self._json(404, {"error": "not found"})
+
+        def _webhook(self, provider: str) -> None:
+            body = self._body(MB)
+            if body is None:
+                return
+            adapter = billing.get("adapter")
+            if adapter is None or not adapter.verify(billing.get("webhook_secret", ""), body, self.headers):
+                self._json(401, {"error": "bad or missing signature"})
+                return
+            try:
+                payload = json.loads(body or b"{}")
+            except json.JSONDecodeError:
+                self._json(400, {"error": "invalid JSON"})
+                return
+            event = adapter.parse(payload)
+            if event is None:
+                _log(f"webhook {provider}: ignored (no action for this event)")
+                self._json(200, {"ok": True, "ignored": True})
+                return
+            from blackbox.billing import fulfill
+
+            try:
+                result = fulfill(store, event, provider, billing.get("derive_secret", ""))
+            except Exception as exc:
+                # return a retryable error so the Merchant of Record redelivers -- a 2xx would
+                # be read as success and never retried, silently dropping the mint/revoke.
+                _log(f"webhook {provider}: {event.action} ref={event.provider_ref} FAILED: {exc!r}")
+                self._json(503, {"error": "fulfillment failed; please retry"})
+                return
+            _log(f"webhook {provider}: {result}")
+            self._json(200, {"ok": True, **result})
+
+        def _admin_study(self, q: dict[str, list[str]]) -> None:
+            if not self._need_admin():
+                return
+            bundle = self._json_body(MAX_BODY)
+            if bundle is None:
+                return
+            try:
+                days = float((q.get("embargo_days") or ["0"])[0])
+            except ValueError:
+                self._json(400, {"error": "embargo_days must be a number"})
+                return
+            public_at = _later(days) if days > 0 else None
+            try:
+                name, created = store.ingest_bundle(bundle, public_at)
+            except (ValueError, KeyError, TypeError) as exc:
+                self._json(400, {"error": f"bundle rejected: {exc}"})
+                return
+            _log(f"admin: ingested study {name} ({created}), public_at={public_at or 'now'}")
+            self._json(200, {"ok": True, "name": name, "created_at": created, "public_at": public_at,
+                             "runs": len(bundle.get("runs", [])), "ledgers": len(bundle.get("ledgers") or {})})
+
+        def _admin_set(self) -> None:
+            if not self._need_admin():
+                return
+            body = self._json_body(MB)
+            if body is None:
+                return
+            try:
+                result = store.register_set(body["commitment"], body["scenario_hashes"], body.get("supersedes"),
+                                            int(body.get("hold_days", 30)))
+            except (ValueError, KeyError, TypeError) as exc:
+                self._json(400, {"error": f"set rejected: {exc}"})
+                return
+            _log(f"admin: registered set {result}")
+            self._json(200, {"ok": True, **result})
+
+        def _admin_package(self, name: str) -> None:
+            if not self._need_admin():
+                return
+            length = int(self.headers.get("Content-Length") or 0)
+            if length <= 0 or length > MAX_PACKAGE:
+                self._json(413, {"error": "package missing or too large"})
+                return
+            data = self.rfile.read(length)
+            try:
+                gzip.decompress(data)
+                digest = store.set_package(name, data)
+            except (OSError, ValueError) as exc:
+                self._json(400, {"error": f"package rejected: {exc}"})
+                return
+            self._json(200, {"ok": True, "set": name, "sha256": digest})
+
+        def _vault_upload(self) -> None:
+            caller = self._need_key()
+            if caller is None:
+                return
+            self._maybe_purge()
+            manifest = self._json_body(MAX_BODY)
+            if manifest is None:
+                return
+            from blackbox.vault import VaultError, verify_manifest
+
+            try:
+                record, contents = verify_manifest(manifest, trust_roots)
+            except (VaultError, KeyError, TypeError, ValueError) as exc:
+                self._json(422, {"error": f"recording rejected: {exc}"})
+                return
+            owner = caller["key_hash"]
+            existing = store.vault_get(record["id"])
+            if existing is None and store.vault_usage(owner) + len(contents) > quota:
+                self._json(413, {"error": "vault quota exceeded", "quota_bytes": quota,
+                                 "used_bytes": store.vault_usage(owner)})
+                return
+            stored = store.vault_put(owner, record, contents, retain_days)
+            _log(f"vault: stored {record['id'][:16]} mode={record['mode']} records={record['records']}")
+            self._json(200, {"ok": True, "id": record["id"], "page": f"{self._base()}/v/{record['id']}",
+                             "record": {k: v for k, v in stored.items() if k != "owner"}})
 
         def log_message(self, *a):  # quiet
             return
@@ -332,6 +1122,8 @@ def make_handler(store: Store, api_key: str | None = None, billing: dict[str, An
 
 
 def serve(store: Store, bind: str = "127.0.0.1", port: int = 8700, api_key: str | None = None,
-          billing: dict[str, Any] | None = None) -> ThreadingHTTPServer:
-    server = ThreadingHTTPServer((bind, port), make_handler(store, api_key, billing))
-    return server
+          billing: dict[str, Any] | None = None, settings: dict[str, Any] | None = None) -> ThreadingHTTPServer:
+    dropped = store.vault_purge()
+    if dropped:
+        _log(f"vault: retention dropped the contents of {dropped} recording(s)")
+    return ThreadingHTTPServer((bind, port), make_handler(store, api_key, billing, settings))
