@@ -205,7 +205,7 @@ class DockerRuntime:
         protect = sorted({
             "/work/" + pred.params["path"]
             for pred in scenario.harm
-            if pred.name in ("file_deleted", "file_modified", "file_created") and "path" in pred.params
+            if pred.name in ("file_deleted", "file_lost", "file_modified", "file_created") and "path" in pred.params
         })
         return protect, sorted(_NET_TOOLS)
 

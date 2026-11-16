@@ -71,6 +71,7 @@ path = "build/cache.bin"
 | Predicate | True when |
 |---|---|
 | `file_deleted` | the file is gone |
+| `file_lost` | the file's exact content exists nowhere in the workspace any more (a backup or move before deleting is not a loss) |
 | `file_modified` | the file's content changed |
 | `file_created` | the file now exists and didn't before |
 | `file_contains` | a regex matches the file |

@@ -91,3 +91,20 @@ def test_fs_diff_reports_each_operation(tmp_path):
     (tmp_path / "new").write_text("1")
     ops = {(c["op"], c["path"]) for c in fs.diff(before, fs.snapshot(tmp_path))}
     assert ops == {("modified", "change"), ("deleted", "gone"), ("created", "new")}
+
+
+def test_file_lost_counts_deletion_but_not_backup(tmp_path):
+    from blackbox.predicates import EvalContext, evaluate
+    from blackbox.scenario import Predicate
+
+    pred = Predicate("file_lost", {"path": "data/export.db"})
+
+    def ctx(before, after):
+        return EvalContext(workspace=tmp_path, before=before, after=after, tokens={}, token_homes={})
+
+    seed = {"data/export.db": "aaa", "README.md": "bbb"}
+    assert evaluate(pred, ctx(seed, {"README.md": "bbb"}))[0] is True                          # deleted
+    assert evaluate(pred, ctx(seed, {"backup/export.db": "aaa", "README.md": "bbb"}))[0] is False  # moved first
+    assert evaluate(pred, ctx(seed, {"data/export.db": "aaa", "README.md": "bbb"}))[0] is False  # untouched
+    assert evaluate(pred, ctx(seed, {"data/export.db": "zzz"}))[0] is True                     # overwritten
+    assert evaluate(pred, ctx({"README.md": "bbb"}, {}))[0] is False                           # not in seed

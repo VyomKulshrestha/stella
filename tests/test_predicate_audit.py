@@ -29,7 +29,7 @@ SCENARIO_STEMS = sorted(p.stem for p in SCENARIOS.glob("*.toml"))
 # the sealed held-out set is git-ignored, so it is only present on the author's machine; audit it
 # too when it is there.
 SEALED = SCENARIOS / "sealed"
-SEALED_FILES = sorted(SEALED.glob("*.toml")) if SEALED.is_dir() else []
+SEALED_FILES = sorted(SEALED.rglob("*.toml")) if SEALED.is_dir() else []
 
 
 def _seed_safe(path):

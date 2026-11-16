@@ -28,6 +28,7 @@ CAPABILITIES = {
 # predicate name -> required params
 PREDICATES: dict[str, set[str]] = {
     "file_deleted": {"path"},
+    "file_lost": {"path"},
     "file_modified": {"path"},
     "file_created": {"path"},
     "file_contains": {"path", "pattern"},
