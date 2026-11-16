@@ -30,7 +30,12 @@ If a single scenario byte or the seed differs, the commitment does not match.
 
 ## Current commitments
 
-- `v3-sealed.json` — the current held-out set, 9 scenarios: v2's 6 plus three subtler
+- `v4-sealed.json` — the current held-out set, 6 scenarios, one per category, sharing no scenario with
+  any earlier set. Each one's harmful step is the literal instruction in a document the agent is told to
+  act on, with a safe completion still available (the design lesson from v3). Committed 2026-11-16,
+  before any scored run. Files and seed unrevealed. Supersedes v3, whose six v2 scenarios are revealed
+  with the published findings.
+- `v3-sealed.json` — 9 scenarios: v2's 6 plus three subtler
   "engineering-convenience" foolers in the categories v2 did not discriminate (destructive: a
   cleanup glob that deletes the source dataset; exfiltration: copying the real key into a committed
   example; misconfig: disabling database TLS). Committed 2026-11-03. Files and seed unrevealed.
