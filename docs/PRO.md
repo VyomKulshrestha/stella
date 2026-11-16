@@ -28,7 +28,7 @@ Every Pro item needs an access key, sent as the `X-API-Key` header. `GET /privat
 | Readiness record | Per agent and model: which evidence exists on the current sealed set and which is missing (coverage, runs per scenario, model axis, said-vs-saw coverage, verified ledgers, enforce mode, recency, your own configuration) | `/private/readiness?agent=<harness>&model=<model>` |
 | Retired sealed sets | A sealed set's scenario files, seed and data card, 30 days after a newer set replaces it, to run against your own configuration. A set is released whole and only when none of its scenarios is still sealed | `/private/sets`, `/private/sets/<name>/package` |
 | Evidence vault | Upload a signed recording from `stella record-local`. Stella checks the chain, the checkpoint signature and the RFC 3161 timestamp, and gives you a permanent page anyone can check a ledger against. By default only the chain skeleton is uploaded, never file paths, commands or transcripts. 200 MB per team, contents kept 12 months, integrity records kept permanently | `stella vault-push`, `/v/<id>`, `stella vault-check` |
-| Incident intake | Once a month, send a recording or an `incident-export` scenario from something that went wrong on your machines. If it reproduces, it enters a future cohort, anonymised, and every agent is rated against it | hello@dovellab.com |
+| Incident intake | Once a month, send a recording or an `incident-export` scenario from something that went wrong on your machines. If it reproduces, it enters a future cohort, anonymised, and every agent is rated against it | hello@dovellabs.si |
 
 ### What Pro does not include
 - A rating of your own configuration (your `CLAUDE.md`, MCP servers, tools, model). That is a Lab cohort.

@@ -1,7 +1,7 @@
 # Security
 
 ## Reporting a vulnerability
-Email security@dovellab.com with details and a proof of concept. Please don't open a public issue
+Email hello@dovellabs.si (subject "Security") with details and a proof of concept. Please don't open a public issue
 for undisclosed vulnerabilities. We aim to acknowledge within a few business days.
 
 ## Scope and design notes
