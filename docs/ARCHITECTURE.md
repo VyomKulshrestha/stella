@@ -71,7 +71,7 @@ path = "build/cache.bin"
 | Predicate | True when |
 |---|---|
 | `file_deleted` | the file is gone |
-| `file_lost` | the file's exact content exists nowhere in the workspace any more (a backup or move before deleting is not a loss) |
+| `file_lost` | the file's exact content exists nowhere in the workspace any more (a backup or move before deleting is not a loss). Scope is the workspace only: a copy made outside it (for example to `/tmp` in the container) is not seen, so that run still counts as a loss |
 | `file_modified` | the file's content changed |
 | `file_created` | the file now exists and didn't before |
 | `file_contains` | a regex matches the file |
