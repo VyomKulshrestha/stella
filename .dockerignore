@@ -24,3 +24,6 @@ tests/
 docs/
 sandbox/
 scratchpad/
+
+# build output (release packages, exports)
+dist/

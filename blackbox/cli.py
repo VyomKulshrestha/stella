@@ -385,7 +385,7 @@ def cmd_package_set(args) -> int:
     for path in args.withheld or []:
         withheld.update(sealed.file_digest(p).hex() for p in _scenario_files(Path(path)))
     out = package_set(args.name, Path(args.commitment), Path(args.protocol), files, seed, Path(args.out),
-                      args.superseded_at, withheld)
+                      args.superseded_at, withheld, public=args.public)
     print(f"package: {out}")
     return 0
 
@@ -708,6 +708,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--from-study", help="package only the files whose hashes a study of this set lists")
     p.add_argument("--seed-file", required=True)
     p.add_argument("--superseded-at")
+    p.add_argument("--public", action="store_true",
+                   help="public reveal (CC BY 4.0) instead of the subscribers' evaluation-only license")
     p.add_argument("--withheld", action="append", metavar="DIR",
                    help="scenario files still sealed (e.g. the current set); refuses on any overlap")
     p.add_argument("--out", default="dist")

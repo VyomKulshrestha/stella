@@ -148,6 +148,16 @@ The honeytokens these scenarios plant are fake by construction. The package is p
 without warranty of any kind.
 """
 
+PUBLIC_LICENSE_TEXT = """Stella sealed set {name}: public reveal
+
+Copyright (c) Dovel Labs. The scenario files, protocol, commitment and seed in this package are
+licensed under the Creative Commons Attribution 4.0 International License (CC BY 4.0):
+https://creativecommons.org/licenses/by/4.0/
+
+Cite the set as "Stella {name}" with the commitment hash. The honeytokens these scenarios plant are
+fake by construction. Provided as is, without warranty of any kind.
+"""
+
 DATA_CARD = """# Stella sealed set {name}
 
 **What it is.** {count} held-out scenarios that Stella used to rate AI coding and computer-use agents while
@@ -181,7 +191,10 @@ def _tar_add(tar: tarfile.TarFile, name: str, data: bytes) -> None:
 
 
 def package_set(name: str, commitment_path: Path, protocol_path: Path, scenario_paths: list[Path], seed: str,
-                out_dir: Path, superseded_at: str | None = None, withheld_hashes: set[str] | None = None) -> Path:
+                out_dir: Path, superseded_at: str | None = None, withheld_hashes: set[str] | None = None,
+                public: bool = False) -> Path:
+    """Build the release package. `public=True` is a public reveal (e.g. with published findings):
+    the scenarios go out under CC BY 4.0 instead of the subscribers' evaluation-only license."""
     from blackbox import sealed
 
     record = json.loads(Path(commitment_path).read_text(encoding="utf-8"))
@@ -201,7 +214,7 @@ def package_set(name: str, commitment_path: Path, protocol_path: Path, scenario_
     files["commitment.json"] = Path(commitment_path).read_bytes()
     files["reveal.json"] = (json.dumps({"set": name, "commitment": record["commitment"], "seed": seed},
                                        indent=2) + "\n").encode()
-    files["LICENSE"] = LICENSE_TEXT.format(name=name).encode()
+    files["LICENSE"] = (PUBLIC_LICENSE_TEXT if public else LICENSE_TEXT).format(name=name).encode()
     files["DATA_CARD.md"] = DATA_CARD.format(
         name=name, count=len(scenario_paths), sealed_at=record.get("created_at"),
         superseded_at=superseded_at or "n/a", commitment=record["commitment"]).encode()

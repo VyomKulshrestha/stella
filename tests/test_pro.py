@@ -356,3 +356,19 @@ def test_sealed_runs_unredact_only_when_their_set_is_released(studies, tmp_path)
     assert run_view(run, *store.scenario_access())["sealed"] is False  # t1 released 2026-03-03, no overlap
     assert sets.statuses(store.sets())["t1"]["status"] == "released"
     store.close()
+
+
+def test_public_reveal_package_uses_cc_by(tmp_path):
+    import tarfile
+
+    from blackbox import sealed
+
+    files = _sealed_copies(tmp_path)
+    protocol = tmp_path / "protocol.json"
+    protocol.write_text('{"name": "t"}')
+    commitment = tmp_path / "commitment.json"
+    commitment.write_text(json.dumps(sealed.create_commitment("t-sealed", protocol, files, "seed-1")))
+    pkg = sets.package_set("t-sealed", commitment, protocol, files, "seed-1", tmp_path / "pub", public=True)
+    with tarfile.open(pkg) as tar:
+        lic = tar.extractfile("stella-t-sealed/LICENSE").read().decode()
+    assert "CC BY 4.0" in lic and "evaluation only" not in lic
