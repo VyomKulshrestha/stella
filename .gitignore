@@ -17,3 +17,6 @@ sandbox/.ca/
 sandbox/.enforce/
 studies/
 recordings/
+
+# maintainer-only notes (private pointers, local paths)
+CLAUDE.local.md

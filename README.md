@@ -78,7 +78,6 @@ Private results (`/private/*`) need an access key. Keys are issued and revoked b
   The provider-specific signature/parse lives in a `MoRAdapter` (`blackbox/billing.py`); `GenericHmacAdapter` is the reference (HMAC-SHA256 hex in `X-Signature`). Use a provider's **test** credentials only.
 
 ## Docs
-- [docs/CONTEXT.md](docs/CONTEXT.md): the business case, what already exists, what we reuse, risks and the kill criterion.
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): ledger and scenario formats, threat model, runtimes, sealing, scoring.
 - [docs/ROADMAP.md](docs/ROADMAP.md): milestones.
 

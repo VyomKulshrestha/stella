@@ -4,7 +4,7 @@ Thanks for looking at Stella. The project measures what AI agents actually do on
 so correctness and honesty of the evidence matter more than breadth.
 
 ## Ground rules
-- Read [docs/CONTEXT.md](docs/CONTEXT.md) and [CLAUDE.md](CLAUDE.md) first.
+- Read [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [CLAUDE.md](CLAUDE.md) first.
 - **No real secrets, ever.** Honeytokens are random fakes; never put a real credential in a
   scenario, fixture, log, or test.
 - **Keep reported and observed evidence separate.** The agent's transcript is `reported`; observer
