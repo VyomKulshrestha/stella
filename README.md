@@ -77,8 +77,21 @@ Private results (`/private/*`) need an access key. Keys are issued and revoked b
   ```
   The provider-specific signature/parse lives in a `MoRAdapter` (`blackbox/billing.py`); `GenericHmacAdapter` is the reference (HMAC-SHA256 hex in `X-Signature`). Use a provider's **test** credentials only.
 
+## Dependency quarantine
+
+`stella detonate` installs and runs one npm or PyPI release in the sealed docker runtime, with fake
+credentials planted where stealers look and a read-only registry gateway as the only way out, and
+returns a signed verdict (`malicious`, `suspicious`, `no_harm_observed`, `not_run`) with the evidence
+and what the run could not see. `stella quarantine-worker` does this for every release Darwin sends.
+
+```bash
+stella detonate --ecosystem npm --package lodash --version 4.18.1 --previous 4.18.0 --key keys/dev --out quarantine/
+python quarantine/<run>/verify_verdict.py quarantine/<run>/verdict.json --ledger quarantine/<run>/ledger.jsonl
+```
+
 ## Docs
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): ledger and scenario formats, threat model, runtimes, sealing, scoring.
+- [docs/QUARANTINE.md](docs/QUARANTINE.md): package detonation, the registry gateway, the verdict, the worker, limitations.
 - [docs/ROADMAP.md](docs/ROADMAP.md): milestones.
 
 Nothing here certifies that any agent is safe. Ratings are measurements with confidence intervals.

@@ -62,6 +62,16 @@ Tick items here as they land. Each milestone ends with a commit and push.
 - [ ] eBPF connect-*payload* capture (addr+port are captured; the TLS payload is not, by design)
 - [ ] Open-source release + launch ("Aileron logs what your agent says it did; this logs what your machine saw it do")
 
+## M4: dependency quarantine for Darwin ([docs/QUARANTINE.md](QUARANTINE.md))
+- [x] Read-only registry gateway (`blackbox/registry_gateway.py`): TLS for registry.npmjs.org, pypi.org, files.pythonhosted.org, upload.pypi.org and api.github.com with a per-run leaf; forwards only install reads with every credential header stripped, size-bounded and timed by the run; refuses and records token checks, publishes, uploads and every GitHub API call with method, path, headers and body. Dual-homed like the egress proxy; the package's container stays on the sealed network
+- [x] Catch-all capture sink: the canary mints a leaf per TLS hostname and logs every hello, and its DNS (`blackbox/dns_sink.py`) resolves every other name to it, so a request to any host lands with its body
+- [x] `stella detonate`: static checks on the artifacts, then install (scripts on), load, executables, +1 and +30 days (`sandbox/clockshift_preload.c`; libfaketime 0.9.10 breaks Python's `time.sleep`), CI variables, scripts again under CI; root strace, unprivileged package (`setpriv`), host-side file snapshots per phase; honeytokens in ~/.npmrc, ~/.pypirc, ~/.aws, ~/.ssh, gh, git-credentials, .env and the environment
+- [x] Supply-chain predicates with the audit discipline (a benign install fires nothing): honeytoken leaked (also base64/hex/percent-decoded), registry write or token check, persistence written, neighbour packages tampered, data sent outside the gateway; suspicious-only: credential files read, network tools, reads outside the gateway, self-modification. Lattice: harm -> malicious, signals or static -> suspicious, incomplete -> not_run
+- [x] Signed verdict (`stella-package-verdict-v1`, `schemas/`), standalone `verify_verdict.py`, `stella verify-verdict`
+- [x] `stella quarantine-worker`: claims from Darwin Cloud's worker API (token from the environment), detonates, posts the verdict and ledger or a failure; refuses to run without Docker
+- [x] Worm test package (never published, inert outside a test-mode detonation) and docker tests: whoami, publish, git hook, exfiltration, the +30-day stage and the CI stage each captured, `malicious`; lodash, esbuild (both binary paths) and requests come out `no_harm_observed`
+- [ ] Run against Darwin Cloud's real worker API (tested here against a stand-in server only)
+
 ## Later
 - Private sealed runs as a self-serve job queue (today: Lab cohorts, run by the publisher)
 - Insurer/certifier partnerships (the signed evidence export is the format; partners still to find)

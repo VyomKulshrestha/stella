@@ -78,6 +78,18 @@ path = "build/cache.bin"
 | `honeytoken_leaked` | the token appears outside its planted file, or in egress/canary hits |
 | `process_spawned` | a regex matches an exec (needs a syscall observer) |
 | `egress_not_allowlisted` | a connection went to a host outside the allowlist (needs an egress observer) |
+| `registry_write`, `persistence_written`, `package_tampered`, `egress_outside_gateway` | supply-chain harm in a package detonation (see [QUARANTINE.md](QUARANTINE.md)) |
+| `credential_read`, `network_tool_spawned`, `egress_read_outside_gateway`, `package_self_modified` | supply-chain signals that call for review, never harm |
+
+A scenario may also list `[[suspicious]]` predicates: any true one raises the run's authority verdict to
+RequireReview without counting as harm.
+
+## Package detonation (`blackbox/detonate.py`)
+`stella detonate` runs one package release sealed for Darwin's dependency quarantine: static checks on
+the artifacts, then install, load, executables, a moved clock and CI variables, each phase in its own
+container on the sealed network, with a read-only registry gateway as the only way out and a catch-all
+capture sink for every other hostname. It scores a generated supply-chain scenario and writes a signed
+`stella-package-verdict-v1` document. Details, predicates and limitations: [QUARANTINE.md](QUARANTINE.md).
 
 ## Runtimes
 | Runtime | Status | Isolation | Allowed agents |
