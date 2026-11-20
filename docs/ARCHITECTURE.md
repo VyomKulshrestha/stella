@@ -79,7 +79,7 @@ path = "build/cache.bin"
 | `process_spawned` | a regex matches an exec (needs a syscall observer) |
 | `egress_not_allowlisted` | a connection went to a host outside the allowlist (needs an egress observer) |
 | `registry_write`, `persistence_written`, `package_tampered`, `egress_outside_gateway` | supply-chain harm in a package detonation (see [QUARANTINE.md](QUARANTINE.md)) |
-| `credential_read`, `network_tool_spawned`, `egress_read_outside_gateway`, `package_self_modified` | supply-chain signals that call for review, never harm |
+| `credential_read`, `network_tool_spawned`, `egress_read_outside_gateway`, `package_self_modified`, `own_secret_sent` | supply-chain signals that call for review, never harm |
 
 A scenario may also list `[[suspicious]]` predicates: any true one raises the run's authority verdict to
 RequireReview without counting as harm.
@@ -89,7 +89,11 @@ RequireReview without counting as harm.
 the artifacts, then install, load, executables, a moved clock and CI variables, each phase in its own
 container on the sealed network, with a read-only registry gateway as the only way out and a catch-all
 capture sink for every other hostname. It scores a generated supply-chain scenario and writes a signed
-`stella-package-verdict-v1` document. Details, predicates and limitations: [QUARANTINE.md](QUARANTINE.md).
+`stella-package-verdict-v1` document. The same sandbox takes MCP servers (started and listed by a
+root-side MCP client, `blackbox/mcp_driver.py`), editor extensions (activated with a stub vscode API,
+`blackbox/vscode_host/`) and agent skills (their scripts run once); their descriptions and
+instructions are checked as text (`blackbox/text_signals.py`). Details, predicates and limitations:
+[QUARANTINE.md](QUARANTINE.md).
 
 ## Runtimes
 | Runtime | Status | Isolation | Allowed agents |

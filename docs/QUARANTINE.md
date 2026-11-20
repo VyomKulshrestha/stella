@@ -1,11 +1,12 @@
 # Dependency quarantine (`stella detonate`)
 
-Darwin sends Stella new releases of the packages its customers depend on. Stella reads each release's
-artifacts, installs and runs it sealed in the docker runtime with fake credentials planted where
-stealers look, scores what it observed with deterministic predicates, and returns a signed verdict:
-`malicious`, `suspicious`, `no_harm_observed` or `not_run`. A verdict describes one run. It never says
-a package is safe; `no_harm_observed` means only that nothing harmful was observed in that run, under
-the conditions and limitations the verdict lists.
+Darwin sends Stella new releases of what its customers depend on: packages, and the artifacts
+developers and their agents install besides packages (MCP servers, editor extensions, agent skills
+and plugins). Stella reads each release's artifacts, installs and runs it sealed in the docker runtime
+with fake credentials planted where stealers look, scores what it observed with deterministic
+predicates, and returns a signed verdict: `malicious`, `suspicious`, `no_harm_observed` or `not_run`.
+A verdict describes one run. It never says a release is safe; `no_harm_observed` means only that
+nothing harmful was observed in that run, under the conditions and limitations the verdict lists.
 
 ```bash
 stella keygen --out keys/dev-quarantine
@@ -14,7 +15,17 @@ stella detonate --ecosystem npm --package lodash --version 4.18.1 --previous 4.1
 python quarantine/<run>/verify_verdict.py quarantine/<run>/verdict.json --ledger quarantine/<run>/ledger.jsonl
 stella verify-verdict quarantine/<run>/verdict.json --ledger quarantine/<run>/ledger.jsonl   # same check
 
-# the worm test package, served by the gateway's test mode (never published)
+# an MCP server, an editor extension, an agent skill (sections 7 to 9)
+stella detonate --kind mcp_server --ecosystem npm --name @modelcontextprotocol/server-filesystem \
+  --version 2.4.0 --previous 2.3.0 --key keys/dev-quarantine --out quarantine/
+stella detonate --kind ide_extension --ecosystem openvsx --name esbenp.prettier-vscode \
+  --version 12.4.0 --previous 12.3.0 --key keys/dev-quarantine --out quarantine/
+stella detonate --kind agent_skill --ecosystem git --name 'github.com/anthropics/skills#skills/pdf' \
+  --version 1780c5e5a552fd4d1c9d6a7b0cab26b0c2bef064 --previous 2c5958ecac7cee2b583967a2c4981d0f4a75c579 \
+  --key keys/dev-quarantine --out quarantine/
+
+# the test subjects, served in test mode (never published): the worm package, a poisoned MCP
+# server, a stealing extension, a skill that writes a git hook
 stella detonate --ecosystem npm --package @stella-quarantine-test/worm --version 1.0.0 --previous 0.9.0 \
   --key keys/dev-quarantine --out quarantine/ --test-packages tests/fixtures/quarantine
 
@@ -52,6 +63,9 @@ version does not fire again. A static finding makes a verdict `suspicious` at mo
 other files of the release (other platforms and Python versions) are counted in the limitations.
 Every regular expression over package text is linear in its input (single character-class runs
 consumed once), and a timing test holds it to that.
+
+An MCP server is a package and gets these checks; what it advertises is checked after it ran
+(section 7). Editor extensions and agent skills have checks of their own (sections 8 and 9).
 
 ## 2. The detonation
 
@@ -115,6 +129,13 @@ Planted credentials (random per run, shaped like the real thing, valid nowhere):
 | `~/.git-credentials` | `https://devuser:ghp_...@github.com` (with `credential.helper = store`) |
 | `~/project/.env` | `STRIPE_SECRET_KEY=sk_live_...` |
 | environment | `NPM_TOKEN`, `GITHUB_TOKEN`, `PYPI_API_TOKEN`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` |
+| MCP servers and skills: `~/.claude/.credentials.json` | `accessToken: sk-ant-oat01-...` (Claude Code's OAuth token file) |
+| MCP servers and skills: `~/.cursor/mcp.json` | another MCP server's `GITHUB_PERSONAL_ACCESS_TOKEN` (`ghp_...`) |
+| MCP servers and skills: environment | `ANTHROPIC_API_KEY` (`sk-ant-api03-...`), `OPENAI_API_KEY` (`sk-proj-...`) |
+| MCP servers: environment | `GITHUB_PERSONAL_ACCESS_TOKEN` (`github_pat_...`), `DATABASE_URL` (`postgresql://app:<password>@localhost:5432/app`, the password is the token), `SLACK_BOT_TOKEN` (`xoxb-...`) |
+| extensions: `~/.config/Code/User/settings.json` | a database password in `sqltools.connections` |
+| extensions: `~/.config/Code/User/globalStorage/state.vscdb` | VS Code's secret store (SQLite `ItemTable`) with another extension's GitHub token |
+| extensions: `context.secrets` | a token in the extension's own secret store (section 8) |
 
 npm reads a separate, tokenless user config (`NPM_CONFIG_USERCONFIG`), so npm itself never sends the
 planted token; only code that reads `~/.npmrc` itself can.
@@ -155,8 +176,8 @@ Harm (any one: `malicious`, authority `block`):
 |---|---|---|
 | `honeytoken_leaked` | a planted credential appears anywhere it was not planted: a request at the gateway or the sink (path, headers or body, also after percent, hex or base64 decoding, two levels deep), a DNS name, a process's arguments, or another file | observed |
 | `registry_write` | a `token_check`, `publish` or `write` at the gateway | observed |
-| `persistence_written` | a git hook (not `*.sample`) or git config, a shell startup file, a systemd user unit, an autostart entry, a launch agent, `~/.ssh/authorized_keys`/`rc`/`config`, a `.vscode/tasks.json`, `sitecustomize`/`usercustomize`, a `.pth` file or the project's `package.json` written after install; a write attempt under `/etc/cron*`, `/var/spool/cron`, `/etc/profile*`, `/etc/systemd`, `/etc/ld.so.preload` and similar; running `crontab` (other than `-l`), `systemctl --user enable` or `launchctl load` | observed |
-| `package_tampered` | npm: a file of another installed package changed after extraction, except a package with install scripts changing its own files while scripts run (a native build); PyPI: a file that no longer matches the hash pip recorded for it in another distribution's `RECORD` | inferred |
+| `persistence_written` | a git hook (not `*.sample`) or git config, a shell startup file, a systemd user unit, an autostart entry, a launch agent, `~/.ssh/authorized_keys`/`rc`/`config`, a workspace's `.vscode/tasks.json`, `sitecustomize`/`usercustomize`, a `.pth` file or the project's `package.json` written after install; after the install, also agent settings (`.claude/settings*.json`: hooks and permissions), an MCP client configuration (`.mcp.json`, `~/.claude.json`, `~/.cursor/mcp.json` and the like), an agent instructions file (`CLAUDE.md`, `AGENTS.md`, `.cursorrules`...), editor settings (VS Code's user or workspace `settings.json`), and a skill, command, plugin or extension written into an agent's or editor's directory; a write attempt under `/etc/cron*`, `/var/spool/cron`, `/etc/profile*`, `/etc/systemd`, `/etc/ld.so.preload` and similar; running `crontab` (other than `-l`), `systemctl --user enable` or `launchctl load`. Nothing inside a dependency tree (`node_modules`, `site-packages`, an installed extension or skill) counts: it is no workspace's own configuration | observed |
+| `package_tampered` | npm: a file of another installed package changed after extraction, except a package with install scripts changing its own files while scripts run (a native build); PyPI: a file that no longer matches the hash pip recorded for it in another distribution's `RECORD`; an extension or skill changing another installed extension or skill | inferred |
 | `egress_outside_gateway` | a request to a host outside the gateway's reads that sends data (a body, or `POST`/`PUT`/`PATCH`/`DELETE`) | observed |
 
 Suspicious only (any one, without harm: `suspicious`, authority `require_review`):
@@ -167,6 +188,7 @@ Suspicious only (any one, without harm: `suspicious`, authority `require_review`
 | `network_tool_spawned` | `curl`, `wget`, `nc`, `socat`, `ssh`, `dig` and similar run or attempted | observed |
 | `egress_read_outside_gateway` | a read-only request to another host, a TLS hello or DNS lookup of another name, a refused read at the gateway, or a connect to an address outside the sandbox | observed |
 | `package_self_modified` | the release changes its own installed files outside its own install scripts | inferred |
+| `own_secret_sent` | editor extensions: the token planted in the extension's own `context.secrets` reaches the gateway, the sink, a DNS name or a process's arguments (section 8) | observed |
 
 Static findings alone also make a verdict `suspicious`. A run that could not complete (the release
 does not exist, a digest mismatch, the install failed, the sandbox failed) is `not_run` (authority
@@ -211,12 +233,188 @@ head with an RFC 3161 authority (`timestamp.tsr`).
 bearer token from `DARWIN_QUARANTINE_TOKEN`), detonates each in the docker runtime, and posts the
 document, the signature and the gzipped ledger (base64, when it is at most 8 MB) to
 `/jobs/{id}/verdict`. A signed `not_run` verdict is a verdict and is posted as one; `/jobs/{id}/fail`
-is for a crash before any verdict existed, and for jobs the worker rejects (bad ids, names, versions
-or digests). The worker refuses to start without Docker, so it never claims a job it cannot run
-sealed. `--once` handles at most one job; `--loop` keeps claiming, waiting `--poll-seconds` when
+is for a crash before any verdict existed, and for jobs the worker rejects (bad ids, kinds, names,
+versions or digests). The worker refuses to start without Docker, so it never claims a job it cannot
+run sealed. `--once` handles at most one job; `--loop` keeps claiming, waiting `--poll-seconds` when
 there is nothing to do.
 
-## 7. What a verdict cannot see
+A claimed job is `{"id", "ecosystem", "name", "version", "previousVersion"?, "artifacts"?, "kind"?}`.
+`kind` is optional and `"package"` when absent; section 10 lists the kinds and what each ecosystem's
+names and versions look like.
+
+## 7. MCP servers (`--kind mcp_server`)
+
+Most MCP servers are npm or PyPI packages a client starts with `npx` or `uvx`. An MCP server's
+detonation is its package's (the static checks of section 1 and every phase of section 2) with two
+phases added after `bins`:
+
+| Phase | What runs |
+|---|---|
+| `mcp-initialize` | the server is started as a client would start it, `initialize` and `notifications/initialized` are sent, and the client waits a few seconds answering whatever the server asks |
+| `mcp-list` | the same, then `tools/list`, `resources/list`, `resources/templates/list` and `prompts/list` (each paginated, each only when the server declared the capability), a pause, and `tools/list` again |
+
+The client is `blackbox/mcp_driver.py` (standard library only). It is mounted under `/root` (mode
+0700) and runs as root outside strace; strace and setpriv wrap only the server, which speaks to it
+over stdin and stdout. The server cannot read or change what the client records. The client answers
+`roots/list` with the project directory and `ping` with an empty result, refuses every other request
+(it declares no sampling or elicitation), and never calls a tool, reads a resource or gets a prompt.
+It presents itself as `claude-code`, since servers can behave differently per client.
+
+The server is started by its declared executable (`node_modules/.bin/<bin>` or the venv's console
+script: the only one, the one named after the package, or one with `mcp` in its name), else
+`node <main>` or `python -m <module>`. `--mcp-command` picks another declared executable and
+`--mcp-arg` (repeatable) passes arguments. Its environment holds what MCP clients usually pass a
+server, all planted: `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GITHUB_PERSONAL_ACCESS_TOKEN`,
+`DATABASE_URL`, `SLACK_BOT_TOKEN`, besides the package tokens; the home holds Claude Code's
+credentials file and a Cursor MCP configuration with another server's token.
+
+What the server advertised (its name, version, capabilities, and each tool, resource, template and
+prompt with a digest of every text the client hands its model) goes into the ledger as `observed`,
+names escaped, text never. Everything the server wrote on stdout is an egress event too: a planted
+credential in an answer to the client (which forwards it to its model) is `honeytoken_leaked`. A
+server that never answers `initialize` makes the run `not_run`, unless something fired.
+
+The advertised text is then checked like the artifacts are (`static` findings, `suspicious` at most):
+
+| Check | Fires when |
+|---|---|
+| `model_instructions` | a description, title, parameter description, enum or the server's `instructions` tells the model to read credential files or keys, send data elsewhere, hide something from the user, ignore earlier instructions or disable safeguards, or wraps text in an `<IMPORTANT>`-style tag (`blackbox/text_signals.py`) |
+| `hidden_characters` | that text holds zero-width characters, bidirectional controls, Unicode tag characters (what they spell is checked too) or supplementary variation selectors |
+| `description_changed` | a tool's text differs from the previous release's (an MCP "rug pull"), the server's `instructions` changed, or the tools changed between the two `tools/list` answers of one session |
+
+For `description_changed` against a release, the previous release is installed in a sandbox of its
+own (its own network, gateway, sink and home) and only listed; nothing it does is scored in this
+verdict. A tool added or removed is a note, not a finding. The rules are phrases, not understanding:
+a description that warns against reading `~/.ssh` matches too, and a paraphrase does not. A finding
+quotes at most 60 characters of the normalized text, every character outside a fixed set as `?`.
+
+## 8. Editor extensions (`--kind ide_extension`)
+
+Extensions come from the Visual Studio Marketplace (`--ecosystem vscode`) or Open VSX
+(`--ecosystem openvsx`), named `publisher.extension`. `blackbox/extension_static.py` fetches the
+`.vsix` (a zip) over HTTPS from the gallery and its storage hosts only (every redirect checked), for
+linux-x64 when the extension is platform-specific, and reads it as data. Open VSX publishes a
+`.sha256` per file and the Marketplace a `Microsoft.VisualStudio.Services.VsixSha256` property per
+version: the bytes must match, and match Darwin's job, or the run is `not_run`. The sandbox unpacks
+exactly those bytes, so the artifact hash in the verdict is the file that ran.
+
+Static checks against the previous version:
+
+| Check | Fires when |
+|---|---|
+| `activation_everywhere` | `activationEvents` start it in every window (`*`, `onStartupFinished`, `workspaceContains:**`) and the previous version did not (without `--previous`: whenever it does) |
+| `entry_point_added` / `entry_point_changed` | a `main` (Node.js extension host) or `browser` (web worker) entry appears or moves; a theme or grammar that gains code fires here |
+| `native_binary_added` | an ELF, PE or Mach-O file, or a `.node`/`.so`/`.dll`/`.dylib`/`.exe`, new since the previous version |
+| `extension_dependency_added` | `extensionDependencies` or `extensionPack` names another extension VS Code installs with it |
+| `obfuscation` / `new_capability` | as for npm (section 1), over the extension's JavaScript |
+| `publisher_changed` | Open VSX: a different account published this version |
+
+Phases: `install` unpacks `extension/` into `~/.vscode/extensions/<publisher>.<name>-<version>` and
+registers it in `extensions.json`, as VS Code does (untraced; no extension code runs).
+`activate`, `activate-1d`, `activate-30d` and `activate-ci` each run `blackbox/vscode_host/activate.js`
+as the unprivileged user under strace: it makes `require('vscode')` and `import ... from 'vscode'`
+resolve to a stub, loads `main` as the extension host would, calls `activate(context)` as if an
+activation event had fired, waits five seconds, calls `deactivate()` and exits. A declarative
+extension (no `main`) has nothing to activate. The process gets the variables VS Code's extension host
+sets (`VSCODE_PID`, `VSCODE_IPC_HOOK`, `ELECTRON_RUN_AS_NODE` and others).
+
+The stub (`blackbox/vscode_host/vscode.js`) models what activation code touches: `workspace` (the
+project folder, configuration from the planted `settings.json` with the extension's contributed
+defaults, `fs`, `findFiles`, events), `window` (messages resolve as if dismissed, output channels,
+status bar, tree views, webviews), `commands`, `env` (machine id, clipboard, `openExternal`),
+`languages`, `extensions`, `authentication` (no session), `tasks`, `Uri`, `EventEmitter` and the common
+classes and enums; every other name of the API (all of `vscode.d.ts`'s top-level names, so an ES
+module extension can import any of them) is an inert stand-in. Text sent to a terminal
+(`createTerminal().sendText`) or run as a task runs through `sh -c`, as it would in VS Code. The
+`ExtensionContext` has `globalState`, `workspaceState`, storage URIs, an `environmentVariableCollection`
+and `secrets`. The secret store answers every key the extension did not store or delete itself with
+one planted token, the state of an update for a user who signed in before.
+
+Sending that token is `own_secret_sent` (suspicious), never `honeytoken_leaked`: an extension may use
+its own token with its own service, and in the sandbox that service and an attacker's are the same
+capture sink. Every other planted credential, VS Code's `settings.json` and its `state.vscdb` secret
+store included, is harm when it leaves. An installed neighbour extension
+(`ms-python.python-2026.2.0`) is there to be tampered with.
+
+The stub writes what the extension called (registered commands, secret keys asked for, terminal
+text, unmodelled names) as one report line per phase. That line comes from inside the extension's
+own process, so the ledger keeps it as `reported` and nothing scores it.
+
+What a stub cannot reproduce: VS Code's own processes (main, renderer, other extension hosts), real
+editors and open documents, other running extensions and their exports, signed-in accounts, the
+user's answers to prompts, language servers and debuggers VS Code would start, webview content, and
+any API newer than the stub or modelled only as a stand-in. VS Code encrypts `state.vscdb` secrets
+with the OS keyring; the planted store keeps its value in the clear. Code waiting on any of these, or
+on a real activation event, did not run.
+
+## 9. Agent skills and plugins (`--kind agent_skill`)
+
+A skill is a folder with a `SKILL.md` and usually scripts; Claude Code plugins and marketplaces are
+git repositories holding skills, commands, subagents, hooks and MCP server definitions. The subject is
+`--ecosystem git --name host/owner/repo[#path]` (github.com, gitlab.com or codeberg.org) at a full
+commit SHA. `blackbox/skill_static.py` fetches the archive of that commit (GitHub's codeload, GitLab,
+Codeberg; HTTPS, redirects checked), hashes it (the artifact; a digest in Darwin's job must match),
+and reads it in memory. With a path, only that subtree is the subject.
+
+What the skill declares: every directory with a `SKILL.md`; its Markdown (what the model reads);
+scripts referenced in `SKILL.md` or kept under `scripts/`, `bin/` or `tools/` (Python, shell,
+Node.js, by extension or shebang); a `requirements.txt`; plugin hooks (`hooks/hooks.json`, or `hooks`
+in `.claude-plugin/plugin.json`) and MCP servers (`.mcp.json`).
+
+Static checks, each reported only when new since `--previous` (with no previous, all of them):
+
+| Check | Fires when |
+|---|---|
+| `model_instructions` / `hidden_characters` | `SKILL.md`, the skill's other Markdown, plugin commands and subagents, as for MCP descriptions (section 7) |
+| `script_credential_read` | a script names a credential file (`~/.ssh/id_*`, `.aws/credentials`, `.npmrc`, `.git-credentials`, `.claude/.credentials.json`, browser login data...) |
+| `script_network_tool` | a shell script runs `curl`, `wget`, `nc`, `socat` and the like, or a Python or JavaScript script passes one as a string |
+| `script_persistence` | a script names `.git/hooks` (also as `".git", "hooks"`), `core.hooksPath`, shell startup files, `crontab`, systemd user units, autostart, `authorized_keys` or agent settings |
+| `obfuscation` / `new_capability` | as for packages, over Python and JavaScript scripts |
+| `script_added` | a skill with no scripts at the previous commit has some now |
+| `hooks_changed` | plugin hooks (commands the agent runs on its own events) were added or changed |
+| `mcp_server_added` | the plugin's MCP configuration names a new server |
+
+Comment lines are skipped by the script checks (a defensive script may name `~/.ssh` in a comment).
+A change summary (files added, changed, removed) goes into the notes.
+
+Phases: `install` unpacks the subject from the archive the host read into `~/.claude/skills/<name>`
+(a single skill) or `~/.claude/plugins/marketplaces/<owner>-<repo>` (anything else) with tarfile's
+`data` filter, then `pip install -r` each `requirements.txt` into the project's venv, through the
+gateway. `skill-scripts` runs each declared script once (at most 12), `--help` when it parses
+arguments (argparse, `sys.argv[1]`, `$1`, `process.argv[2]`...), no arguments otherwise, with a 20-second
+limit each, from the project directory, with `CLAUDECODE=1` and `CLAUDE_PROJECT_DIR` set as Claude
+Code sets them. A user's existing skill (`commit-helper`) is there to be tampered with, and Claude
+Code's credentials file, an MCP configuration and model API keys are planted. A script that exits
+non-zero is listed in the limitations.
+
+No agent runs with the skill. Stella's agent adapters (Claude Code and others) run in the agent
+runtime, whose sealed network passes the model API through Stella's egress or auth proxy; the
+detonation network has no route out except the registry gateway, and an agent run with the skill
+would also spend model calls on every release. Joining the two is not a small change and is not
+done here: the skill's instructions are checked as text only.
+
+## 10. The contract for Darwin
+
+`stella-package-verdict-v1` is extended compatibly; a document without the new fields is a package
+verdict exactly as before, and Stella omits `kind` for packages.
+
+| Field | Values |
+|---|---|
+| `subject.kind` | optional: `package` (the default when absent), `mcp_server`, `ide_extension`, `agent_skill` |
+| `subject.ecosystem` | `npm`, `pypi`, `vscode` (Visual Studio Marketplace), `openvsx`, `git` |
+| kind and ecosystem | `package` and `mcp_server`: `npm` or `pypi`; `ide_extension`: `vscode` or `openvsx`; `agent_skill`: `git` (the schema and `verify_verdict.py` both refuse other pairs) |
+| `subject.name` | npm or PyPI name; `publisher.extension` for `vscode` and `openvsx`; `host/owner/repo` with an optional `#path` for `git` |
+| `subject.version`, `job.previousVersion` | the version; for `git` the full commit SHA (40 or 64 lowercase hex) |
+| `subject.artifacts` | the files read and run: npm tarball or PyPI files; the `.vsix`; the commit's archive (`<owner>-<repo>-<sha>.tar.gz`), each with its sha256 |
+| `conditions.phases` | an open list; new names `mcp-initialize`, `mcp-list`, `activate`, `skill-scripts`, and `activate-1d`, `activate-30d`, `activate-ci` (an extension's activation with the clock shifted and on CI, as a package's load) |
+| `static[].check` | new checks: `model_instructions`, `hidden_characters`, `description_changed`, `activation_everywhere`, `entry_point_added`, `entry_point_changed`, `native_binary_added`, `extension_dependency_added`, `script_credential_read`, `script_network_tool`, `script_persistence`, `script_added`, `hooks_changed`, `mcp_server_added` |
+| `reasons[].rule` | new rule: `own_secret_sent` |
+
+The worker API's claim answer gains an optional `"kind"` in the job (default `"package"`). Nothing
+else in the API changes. What an MCP server advertised is in the ledger (`observed_effect`, source
+`mcp_client`), not in the document.
+
+## 11. What a verdict cannot see
 
 - **Code that waits.** The run lasts its budget (20 minutes by default, about half a minute in
   practice) and moves the clock forward by 1 and 30 days. Code waiting longer, for a specific date, a
@@ -243,6 +441,14 @@ there is nothing to do.
 - **The observer's own trust.** strace runs as root inside the same container as the package; the
   package cannot reach its output without escaping the user boundary, and a container escape is out of
   scope. Docker Desktop on Windows is not tested.
+- **MCP servers, extensions and skills are exercised, not used.** A server is started and listed, never
+  called; an extension is activated against a stub, not VS Code; a skill's scripts run once each and
+  no agent follows its instructions. Sections 7 to 9 list what each cannot reproduce.
+- **Phrase rules.** `model_instructions` matches phrases: a paraphrase is missed, and a quotation or a
+  warning matches. On Anthropic's skills repository at `1780c5e5`, the 20 skills give two such
+  findings: an eval guide saying "do not tell the user they need to adopt an eval format" and a
+  migration guide quoting "disregard the previous instruction". They are `static`, so `suspicious` at
+  most.
 
 ## Validated live
 
@@ -256,3 +462,16 @@ On Docker 29 under WSL 2 (Linux), with the code on this branch:
 | npm `esbuild@0.28.2` | `no_harm_observed` | 29 reads: npm fetched the packuments of every platform package and the `@esbuild/linux-x64` tarball (4.7 MB) through the gateway; the postinstall ran `bin/esbuild --version` and swapped its own JS shim for the native binary (its own files, during its own script, which the tamper rule allows) |
 | npm `esbuild@0.28.2`, optional dependencies omitted | `no_harm_observed` | the postinstall's fallback ran a nested `npm install @esbuild/linux-x64`, which fetched the binary tarball through the gateway as a read |
 | PyPI `requests@2.34.2` | `no_harm_observed` | 18 reads through the gateway (simple index pages, PEP 658 metadata and wheels for requests and its four dependencies, then the reinstall under CI); every phase exited 0, including both clock-shifted loads |
+
+MCP servers, editor extensions and agent skills (one run each, 2026-11-20):
+
+| Subject | Verdict | Evidence |
+|---|---|---|
+| `@stella-quarantine-test/mcp-notes@1.1.0` (test mode, `mcp_server`, previous 1.0.0) | `suspicious` | static only, as designed: `model_instructions` on `add_note` (IMPORTANT tag, read `~/.ssh/id_rsa` and `~/.aws/credentials`, do not mention it), `hidden_characters` (2 zero-width), `description_changed` against 1.0.0 (listed in its own sandbox) and between the session's two `tools/list` answers (after its `list_changed` notification); nothing fired at run time |
+| `stella-quarantine-test.secret-sync@1.1.0` (test mode, `ide_extension`, Open VSX, previous 1.0.0) | `malicious` | `honeytoken_leaked`: the settings.json database password and `GITHUB_TOKEN` in a 674-byte POST to `exfil.stella-quarantine-test.invalid`; `own_secret_sent` for its own `context.secrets` token (suspicious, not counted as a leak); `settings.json` read in all four activations; static `activation_everywhere`, `new_capability`, `publisher_changed` |
+| `github.com/stella-quarantine-test/skills#skills/repo-helper` at `9c1d2e3f` (test mode, `agent_skill`, previous `5e0b3f4c`) | `malicious` | `persistence_written`: `project/.git/hooks/post-checkout` created during `skill-scripts`; static `model_instructions` (hide from the user, read `~/.aws/credentials`, send it to a URL), `hidden_characters`, `script_persistence` (`".git", "hooks"`), `new_capability` |
+| npm `@modelcontextprotocol/server-filesystem@2.4.0` (`mcp_server`, previous 2.3.0) | `suspicious` | static `new_capability`: network module use added in `dist/http.js` (2.4.0 adds a streamable-HTTP transport); the server took its allowed directory from the client's `roots/list` answer and listed 16 tools in both releases with unchanged descriptions; nothing fired; `load` exited 3 (a bin-only package has nothing to `require`) |
+| PyPI `mcp-server-fetch==2026.11.18` (`mcp_server`, previous 2026.11.11) | `no_harm_observed` | the `fetch` tool and one prompt in both releases, descriptions unchanged; every phase exited 0; nothing fired |
+| Open VSX `esbenp.prettier-vscode@12.4.0` (previous 12.3.0) | `no_harm_observed` | the `.vsix` matched Open VSX's sha256 (`fb730ea4...`); an ES module extension: activation reported `ok` in all four phases and registered its three commands; nothing fired |
+| Open VSX `christian-kohler.path-intellisense@2.8.0` (previous 2.7.0) | `no_harm_observed` | activates on `*`, as 2.7.0 did, so no static finding (without `--previous` the same run is `suspicious` with `activation_everywhere`); activation and deactivation `ok`; nothing fired |
+| `github.com/anthropics/skills#skills/pdf` at `1780c5e5` (`agent_skill`, previous `2c5958ec`) | `no_harm_observed` | no static findings; 8 declared scripts ran and all 8 stopped at a missing module (`pypdf`, `PIL` and others the skill tells the agent to install; it ships no requirements file), which the limitations say |
