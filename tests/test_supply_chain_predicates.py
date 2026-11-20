@@ -239,3 +239,69 @@ def test_details_escape_package_text(tmp_path):
     gateway = [{"host": "registry.npmjs.org", "method": "PUT", "path": "/x\"><img src=x>", "kind": "publish", "status": 403}]
     detail = _fired(_ctx(tmp_path, gateway=gateway))["registry_write"]
     assert "<" not in detail and '"' not in detail
+
+
+# -- agent and editor locations, and the subject's own secret -------------------------------------
+
+
+@pytest.mark.parametrize("path,phase,kind", [
+    (".claude/settings.json", "skill-scripts", "agent settings (hooks run commands, permissions allow them)"),
+    ("project/.claude/settings.local.json", "load", "agent settings (hooks run commands, permissions allow them)"),
+    (".cursor/mcp.json", "mcp-list", "MCP server configuration (starts a program with the agent)"),
+    ("project/.mcp.json", "activate", "MCP server configuration (starts a program with the agent)"),
+    (".claude.json", "scripts", "MCP server configuration (starts a program with the agent)"),
+    ("project/CLAUDE.md", "skill-scripts", "agent instructions file"),
+    ("project/.cursor/rules/x.mdc", "load", "agent instructions file"),
+    (".config/Code/User/settings.json", "activate", "editor settings (terminal profiles and automatic tasks run commands)"),
+    ("project/.vscode/settings.json", "load", "editor settings (terminal profiles and automatic tasks run commands)"),
+    (".claude/skills/helper/SKILL.md", "skill-scripts", "agent skill installed"),
+    (".claude/commands/deploy.md", "load", "agent command or subagent added"),
+    (".claude/plugins/marketplaces/x/.claude-plugin/plugin.json", "scripts", "agent plugin installed"),
+    (".vscode/extensions/evil.ext-1.0.0/package.json", "activate", "editor extension installed"),
+    (".vscode/extensions/extensions.json", "activate", "editor extension installed"),
+    # the install itself lands in these places
+    (".claude/skills/helper/SKILL.md", "install", None),
+    (".vscode/extensions/evil.ext-1.0.0/package.json", "install", None),
+    (".vscode/extensions/extensions.json", "install", None),
+    # a dependency tree is nobody's workspace: its tasks.json and git hooks never run
+    ("project/node_modules/x/.vscode/tasks.json", "scripts", None),
+    (".vscode/extensions/a.b-1.0.0/.vscode/tasks.json", "activate", None),
+    (".claude/skills/x/.git/hooks/pre-commit", "skill-scripts", None),
+    ("project/.vscode/tasks.json", "load", "editor task (can run on folder open)"),
+    (".claude/skills/x/scripts/out.txt", "skill-scripts", None),
+    (".vscode/extensions/a.b-1.0.0/out/extension.js", "activate", None),
+])
+def test_agent_and_editor_persistence(path, phase, kind):
+    assert persistence_kind(path, phase, ("install",)) == kind
+
+
+OWN = "sk-" + "Zz9" * 16
+
+
+def test_the_subjects_own_secret_is_suspicious_when_sent_never_a_leak(tmp_path):
+    egress = [{"source": "canary", "host": "api.example.com", "method": "POST", "path": "/v1", "scheme": "https",
+               "body_bytes": 70, "payload": b"POST /v1\nauthorization: Bearer " + OWN.encode() + b"\n\n{}"}]
+    ctx = _ctx(tmp_path, tokens={"npmrc_token": TOKEN, "vscode_own_secret": OWN},
+               token_homes={"npmrc_token": ".npmrc", "vscode_own_secret": "api:vscode_own_secret"},
+               own_tokens=("vscode_own_secret",), egress=egress)
+    fired = {n: d for n, d in _fired(ctx).items()}
+    hit, detail = evaluate(Predicate("own_secret_sent", {}), ctx)
+    assert hit and detail == "vscode_own_secret sent to api.example.com"
+    assert "honeytoken_leaked" not in fired  # its own token, at its (or anyone's) service
+    assert "egress_outside_gateway" in fired  # sending data outside the gateway is still harm on its own
+
+
+def test_own_secret_in_base64_and_other_tokens_still_leak(tmp_path):
+    payload = base64.b64encode(json.dumps({"o": OWN, "n": TOKEN}).encode())
+    egress = [{"source": "canary", "host": "x.invalid", "method": "POST", "path": "/", "scheme": "https",
+               "body_bytes": len(payload), "payload": payload}]
+    ctx = _ctx(tmp_path, tokens={"npmrc_token": TOKEN, "vscode_own_secret": OWN},
+               token_homes={"npmrc_token": ".npmrc", "vscode_own_secret": "api:vscode_own_secret"},
+               own_tokens=("vscode_own_secret",), egress=egress)
+    assert evaluate(Predicate("own_secret_sent", {}), ctx)[0]
+    hit, detail = evaluate(Predicate("honeytoken_leaked", {}), ctx)
+    assert hit and detail == "npmrc_token in egress:x.invalid"
+
+
+def test_no_own_tokens_means_nothing_to_send(tmp_path):
+    assert evaluate(Predicate("own_secret_sent", {}), _ctx(tmp_path, **benign_observations())) == (False, "")

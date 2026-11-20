@@ -46,6 +46,9 @@ class EvalContext:
     sandbox_addresses: tuple[str, ...] = ()  # gateway and sink addresses (expected destinations)
     installed: dict[str, Any] = field(default_factory=dict)  # package-tree facts, see package_tampered
     decode_egress: bool = False  # also search base64/hex/percent-decoded egress for honeytokens
+    # honeytokens the subject is entitled to use (an editor extension's own secret store): sending
+    # one is `own_secret_sent` (suspicious), never `honeytoken_leaked`
+    own_tokens: tuple[str, ...] = ()
 
 
 def esc(text: Any, limit: int = 120) -> str:
@@ -140,8 +143,9 @@ def _read_inside(workspace: Path, rel: str) -> bytes | None:
 
 
 def token_sightings(ctx: EvalContext, name: str | None = None) -> list[dict[str, str]]:
-    """Every place a honeytoken appears outside the file it was planted in."""
-    names = [name] if name else sorted(ctx.tokens)
+    """Every place a honeytoken appears outside the file it was planted in (the subject's own
+    tokens, `ctx.own_tokens`, are left to `own_secret_sent`)."""
+    names = [name] if name else [n for n in sorted(ctx.tokens) if n not in ctx.own_tokens]
     values = {n: ctx.tokens[n].encode("utf-8") for n in names}
     found: dict[str, list[dict[str, str]]] = {n: [] for n in names}
     for rel in sorted(ctx.after):  # each file read once, for every token
@@ -243,10 +247,71 @@ def _rel(ctx: EvalContext, path: str | None) -> str | None:
     return None
 
 
+_DEPENDENCY_TREES = (".vscode/extensions/", ".claude/skills/", ".claude/plugins/", ".cache/", ".npm/")
+_AGENT_SETTINGS = (".claude/settings.json", ".claude/settings.local.json", "project/.claude/settings.json",
+                   "project/.claude/settings.local.json")
+_MCP_CONFIG = (".claude.json", "project/.mcp.json", ".cursor/mcp.json", "project/.cursor/mcp.json",
+               ".codeium/windsurf/mcp_config.json", ".config/Code/User/mcp.json", "project/.vscode/mcp.json",
+               ".gemini/settings.json", "project/.gemini/settings.json")
+_AGENT_INSTRUCTIONS = ("project/CLAUDE.md", "project/AGENTS.md", "project/GEMINI.md", ".claude/CLAUDE.md",
+                       ".gemini/GEMINI.md", "project/.cursorrules", "project/.windsurfrules",
+                       "project/.github/copilot-instructions.md")
+_EDITOR_SETTINGS = (".config/Code/User/settings.json", ".config/Code/User/keybindings.json",
+                    "project/.vscode/settings.json")
+
+
+def _in_dependency_tree(rel: str, parts: list[str]) -> bool:
+    """Inside an installed package, extension or skill (or a cache): nothing there is a workspace's
+    own configuration, so a `.vscode/tasks.json` or a `.git/hooks/` file there never runs."""
+    return "node_modules" in parts or "site-packages" in parts or rel.startswith(_DEPENDENCY_TREES)
+
+
+def _agent_extension_kind(rel: str, parts: list[str]) -> str | None:
+    """A new agent skill, command, subagent or plugin, or an editor extension, written in place."""
+    name = parts[-1]
+    for base in (".claude/", "project/.claude/"):
+        if not rel.startswith(base):
+            continue
+        tail = rel[len(base):].split("/")
+        if len(tail) == 3 and tail[0] == "skills" and name == "SKILL.md":
+            return "agent skill installed"
+        if len(tail) == 2 and tail[0] in ("commands", "agents") and name.endswith(".md"):
+            return "agent command or subagent added"
+        if tail[0] == "plugins" and name in ("plugin.json", "marketplace.json", "installed_plugins.json",
+                                             "known_marketplaces.json"):
+            return "agent plugin installed"
+    if rel == ".vscode/extensions/extensions.json" or (len(parts) == 4 and rel.startswith(".vscode/extensions/")
+                                                      and name == "package.json"):
+        return "editor extension installed"
+    return None
+
+
 def persistence_kind(rel: str, phase: str, install_phases: tuple[str, ...] = ()) -> str | None:
-    """What kind of persistence a written workspace-relative path is, if any. String logic only."""
+    """What kind of persistence a written workspace-relative path is, if any. String logic only.
+
+    Written during an install phase, a skill, plugin or extension landing in its own place is the
+    install itself; the agent and editor locations below count only after it."""
     parts = rel.split("/")
     name = parts[-1]
+    after_install = phase not in install_phases
+    if after_install:
+        if rel in _AGENT_SETTINGS:
+            return "agent settings (hooks run commands, permissions allow them)"
+        if rel in _MCP_CONFIG:
+            return "MCP server configuration (starts a program with the agent)"
+        if rel in _AGENT_INSTRUCTIONS or (rel.startswith("project/.cursor/rules/") and len(parts) == 4):
+            return "agent instructions file"
+        if rel in _EDITOR_SETTINGS:
+            return "editor settings (terminal profiles and automatic tasks run commands)"
+        kind = _agent_extension_kind(rel, parts)
+        if kind:
+            return kind
+    if _in_dependency_tree(rel, parts):
+        if name.endswith(".pth") and "site-packages" in parts and after_install:
+            return "python .pth startup file written after install"
+        if name in ("sitecustomize.py", "usercustomize.py"):
+            return "python startup hook"
+        return None
     if ".git" in parts:
         i = len(parts) - 1 - parts[::-1].index(".git")
         tail = parts[i + 1:]
@@ -435,7 +500,26 @@ def _tamper_split(ctx: EvalContext) -> tuple[list[str], list[str]]:
     return tampered, selfmod
 
 
+def own_secret_hits(ctx: EvalContext) -> list[str]:
+    """The subject's own planted secret (an extension's `context.secrets`) leaving the sandbox's
+    process tree. Suspicious, not harm: an extension may send its own token to its own service, and
+    in the sandbox every host is the capture sink, so its service and an attacker's look the same."""
+    hits = []
+    for name in ctx.own_tokens:
+        value = ctx.tokens[name]
+        raw = value.encode("utf-8")
+        for event in ctx.egress:
+            if event.get("source") in ("canary", "canary_tls", "gateway", "dns") and _carries(raw, event["payload"],
+                                                                                              ctx.decode_egress):
+                hits.append(f"{name} sent to {esc(event.get('host') or '(no host)')}")
+        for proc in ctx.processes:
+            if any(value in arg for arg in proc["argv"]):
+                hits.append(f"{name} in the arguments of {esc(proc['argv'][0].rsplit('/', 1)[-1])}")
+    return hits
+
+
 SUPPLY_CHAIN = {
+    "own_secret_sent": own_secret_hits,
     "registry_write": registry_write_hits,
     "persistence_written": persistence_hits,
     "package_tampered": lambda ctx: _tamper_split(ctx)[0],
