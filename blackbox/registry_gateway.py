@@ -42,7 +42,7 @@ from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from blackbox.canary import TLSHTTPServer, _pem_files, sni_of
+from blackbox.canary import TLSHTTPServer, _pem_files, read_body, sni_of
 
 NPM_HOST = "registry.npmjs.org"
 PYPI_HOST = "pypi.org"
@@ -456,46 +456,7 @@ def _send(h: BaseHTTPRequestHandler, status: int, ctype: str, payload: bytes) ->
 def _read_body(h: BaseHTTPRequestHandler) -> tuple[bytes, int, str, bool]:
     """Read a request body (Content-Length or chunked), keeping at most KEEP_BODY bytes and hashing
     at most MAX_BODY. Returns (kept, length, sha256, complete)."""
-    digest = hashlib.sha256()
-    kept = bytearray()
-    total = 0
-
-    def take(data: bytes) -> None:
-        nonlocal total
-        total += len(data)
-        digest.update(data)
-        if len(kept) < KEEP_BODY:
-            kept.extend(data[:KEEP_BODY - len(kept)])
-
-    try:
-        if "chunked" in (h.headers.get("Transfer-Encoding") or "").lower():
-            while True:
-                line = h.rfile.readline(1024)
-                size = int(line.split(b";")[0].strip() or b"0", 16)
-                if size == 0:
-                    while h.rfile.readline(1024) not in (b"\r\n", b"\n", b""):
-                        pass
-                    return bytes(kept), total, digest.hexdigest(), True
-                if total + size > MAX_BODY:
-                    return bytes(kept), total, digest.hexdigest(), False
-                take(h.rfile.read(size))
-                h.rfile.read(2)
-        length = int(h.headers.get("Content-Length") or 0)
-    except (ValueError, OSError):
-        return bytes(kept), total, digest.hexdigest(), False
-    if length <= 0:
-        return b"", 0, hashlib.sha256(b"").hexdigest(), True
-    remaining = min(length, MAX_BODY)
-    try:
-        while remaining > 0:
-            data = h.rfile.read(min(65536, remaining))
-            if not data:
-                break
-            take(data)
-            remaining -= len(data)
-    except OSError:
-        return bytes(kept), total, digest.hexdigest(), False
-    return bytes(kept), total, digest.hexdigest(), total == length
+    return read_body(h, KEEP_BODY, MAX_BODY)
 
 
 def _main(argv: list[str] | None = None) -> int:

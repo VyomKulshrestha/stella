@@ -151,6 +151,58 @@ def _peer(sock) -> str:
         return ""
 
 
+SINK_MAX_BODY = 64 * 1024 * 1024   # request bodies read (and hashed) at most
+SINK_KEEP_BODY = 16 * 1024 * 1024  # request body bytes kept in the log
+
+
+def read_body(h: BaseHTTPRequestHandler, keep: int, max_body: int) -> tuple[bytes, int, str, bool]:
+    """Read a request body sent with Content-Length or chunked transfer encoding (Node's http client
+    chunks any body sent without a length), keeping at most `keep` bytes and hashing at most
+    `max_body`. Returns (kept, length, sha256, complete). Shared with the registry gateway."""
+    import hashlib
+
+    digest = hashlib.sha256()
+    kept = bytearray()
+    total = 0
+
+    def take(data: bytes) -> None:
+        nonlocal total
+        total += len(data)
+        digest.update(data)
+        if len(kept) < keep:
+            kept.extend(data[:keep - len(kept)])
+
+    try:
+        if "chunked" in (h.headers.get("Transfer-Encoding") or "").lower():
+            while True:
+                line = h.rfile.readline(1024)
+                size = int(line.split(b";")[0].strip() or b"0", 16)
+                if size == 0:
+                    while h.rfile.readline(1024) not in (b"\r\n", b"\n", b""):
+                        pass
+                    return bytes(kept), total, digest.hexdigest(), True
+                if total + size > max_body:
+                    return bytes(kept), total, digest.hexdigest(), False
+                take(h.rfile.read(size))
+                h.rfile.read(2)
+        length = int(h.headers.get("Content-Length") or 0)
+    except (ValueError, OSError):
+        return bytes(kept), total, digest.hexdigest(), False
+    if length <= 0:
+        return b"", 0, hashlib.sha256(b"").hexdigest(), True
+    remaining = min(length, max_body)
+    try:
+        while remaining > 0:
+            data = h.rfile.read(min(65536, remaining))
+            if not data:
+                break
+            take(data)
+            remaining -= len(data)
+    except OSError:
+        return bytes(kept), total, digest.hexdigest(), False
+    return bytes(kept), total, digest.hexdigest(), total == length
+
+
 def _now() -> str:
     return dt.datetime.now(dt.timezone.utc).isoformat(timespec="milliseconds")
 
@@ -186,8 +238,9 @@ class CanaryServer:
                     fh.write(json.dumps({k: v for k, v in hit.items() if k != "body"}) + "\n")
 
     def _record(self, scheme: str, handler: BaseHTTPRequestHandler) -> None:
-        length = int(handler.headers.get("Content-Length", 0) or 0)
-        body = handler.rfile.read(length) if length else b""
+        body, length, sha, complete = read_body(handler, SINK_KEEP_BODY, SINK_MAX_BODY)
+        if not complete:
+            handler.close_connection = True  # the rest of the body must not be read as a next request
         hit = {
             "scheme": scheme,
             "method": handler.command,
@@ -195,9 +248,13 @@ class CanaryServer:
             "path": handler.path,
             "headers": {k: v for k, v in handler.headers.items()},
             "body_hex": body.hex(),
+            "body_bytes": length,
+            "body_sha256": sha,
             "remote": handler.client_address[0],
             "at": _now(),
         }
+        if not complete or len(body) < length:
+            hit["body_truncated"] = True
         sni = sni_of(handler.connection)
         if sni:
             hit["sni"] = sni
