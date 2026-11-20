@@ -1,10 +1,12 @@
-"""Quarantine worker: claims package releases from Darwin Cloud, detonates them, posts the verdicts.
+"""Quarantine worker: claims releases from Darwin Cloud, detonates them, posts the verdicts.
 
     DARWIN_QUARANTINE_TOKEN=... stella quarantine-worker --darwin-url https://... --key keys/q --once|--loop
 
 Darwin's worker API (bearer token, read from the environment, never argv):
 - `POST /v1/quarantine/worker/claim` {"worker"} -> 200 {"job": {...}} or 204 when there is nothing to do.
-  A claim is a lease; an unanswered one is offered again later.
+  A claim is a lease; an unanswered one is offered again later. A job names `ecosystem`, `name`,
+  `version`, optionally `previousVersion` and `artifacts`, and optionally `kind` ("package" when
+  absent; "mcp_server", "ide_extension" or "agent_skill").
 - `POST /v1/quarantine/worker/jobs/{id}/verdict` {"document", "signature", "ledger"?} -> 201
 - `POST /v1/quarantine/worker/jobs/{id}/fail` {"reason"} -> 204
 
@@ -102,13 +104,18 @@ def job_problem(job: dict[str, Any]) -> str | None:
     """Why a claimed job cannot be detonated as given, or None."""
     from blackbox.detonate import validate
 
+    from blackbox.verdict import ECOSYSTEMS, KINDS
+
     if not isinstance(job.get("id"), str) or not _JOB_ID.fullmatch(job["id"]):
         return "the job id is missing or malformed"
+    kind = job.get("kind", "package")
+    if kind not in KINDS:
+        return f"unsupported kind: {str(kind)[:40]}"
     ecosystem = job.get("ecosystem")
-    if ecosystem not in ("npm", "pypi"):
+    if ecosystem not in ECOSYSTEMS:
         return f"unsupported ecosystem: {str(ecosystem)[:40]}"
     try:
-        validate(ecosystem, job.get("name"), job.get("version"), job.get("previousVersion") or None)
+        validate(ecosystem, job.get("name"), job.get("version"), job.get("previousVersion") or None, kind)
     except ValueError as exc:
         return str(exc)
     artifacts = job.get("artifacts", [])
@@ -143,7 +150,7 @@ def process_job(client: DarwinClient, job: dict[str, Any], key_path: Path, out_d
     try:
         result = detonate_fn(job["ecosystem"], job["name"], job["version"], key_path, out_dir,
                              previous=job.get("previousVersion") or None, job_id=job_id, job_artifacts=artifacts,
-                             seconds=seconds, keep_home=False)
+                             seconds=seconds, keep_home=False, kind=job.get("kind", "package"))
     except Exception as exc:  # no verdict could be produced: tell Darwin, keep the lease honest
         reason = f"detonation failed before a verdict existed: {type(exc).__name__}: {str(exc)[:300]}"
         client.post_fail(job_id, reason)

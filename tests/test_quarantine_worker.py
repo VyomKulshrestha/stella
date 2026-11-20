@@ -188,3 +188,30 @@ def test_cli_wires_the_worker(monkeypatch, tmp_path):
     code = cli.main(["quarantine-worker", "--darwin-url", "https://darwin.example.com", "--key", str(tmp_path / "k"),
                      "--once"])
     assert code == 2
+
+
+@pytest.mark.parametrize("job,problem", [
+    ({**JOB, "kind": "mcp_server"}, None),
+    ({**JOB, "kind": "ide_extension", "ecosystem": "openvsx", "name": "esbenp.prettier-vscode", "version": "12.4.0",
+      "previousVersion": "12.3.0", "artifacts": []}, None),
+    ({**JOB, "kind": "agent_skill", "ecosystem": "git", "name": "github.com/anthropics/skills#skills/pdf",
+      "version": "a" * 40, "previousVersion": "b" * 40, "artifacts": []}, None),
+    ({**JOB, "kind": "plugin"}, "unsupported kind"),
+    ({**JOB, "kind": "ide_extension"}, "comes from vscode or openvsx"),
+    ({**JOB, "kind": "agent_skill", "ecosystem": "git", "name": "github.com/a/b", "version": "main"}, "full commit SHA"),
+    ({**JOB, "ecosystem": "vscode", "name": "a.b"}, "comes from npm or pypi"),
+])
+def test_job_kinds(job, problem):
+    found = job_problem(job)
+    assert (found is None) if problem is None else (problem in found), found
+
+
+def test_the_kind_reaches_the_detonation(darwin, key, tmp_path, monkeypatch):
+    monkeypatch.setenv(TOKEN_ENV, TOKEN)
+    Darwin.jobs = [{"id": "job-9", "kind": "ide_extension", "ecosystem": "openvsx", "name": "esbenp.prettier-vscode",
+                    "version": "12.4.0", "previousVersion": "12.3.0"}, dict(JOB)]
+    calls = []
+    run_worker(darwin, key, tmp_path / "out", once=False, detonate_fn=fake_detonate(calls), docker_check=lambda: True,
+               max_jobs=2, log=lambda m: None, sleep=lambda s: None)
+    assert [c["kind"] for c in calls] == ["ide_extension", "package"]  # absent kind means package
+    assert calls[0]["ecosystem"] == "openvsx" and calls[0]["previous"] == "12.3.0"

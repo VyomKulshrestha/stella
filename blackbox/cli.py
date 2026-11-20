@@ -535,12 +535,15 @@ def cmd_detonate(args) -> int:
     result = detonate(
         args.ecosystem, args.package, args.version, Path(args.key), Path(args.out), previous=args.previous,
         seconds=args.seconds, test_packages=Path(args.test_packages) if args.test_packages else None,
-        keep_home=not args.discard_home, tsa_url=args.tsa,
+        keep_home=not args.discard_home, tsa_url=args.tsa, kind=args.kind, mcp_command=args.mcp_command,
+        mcp_args=args.mcp_arg,
     )
     doc = result.document
+    kind = doc["subject"].get("kind", "package")
     print(f"run:       {result.run_dir}")
     print(f"verdict:   {doc['verdict']}  authority: {doc['authority']}  "
-          f"({doc['subject']['ecosystem']} {doc['subject']['name']}@{doc['subject']['version']})")
+          f"({'' if kind == 'package' else kind + ' '}{doc['subject']['ecosystem']} "
+          f"{doc['subject']['name']}@{doc['subject']['version']})")
     for reason in doc["reasons"]:
         print(f"  {reason['label']:<8} {reason['rule']}: {reason['detail']}")
     for finding in doc["static"]:
@@ -813,16 +816,23 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--active-only", action="store_true")
     p.set_defaults(func=cmd_keys)
 
-    p = sub.add_parser("detonate", help="install and run one package release sealed and write a signed verdict")
-    p.add_argument("--ecosystem", required=True, choices=["npm", "pypi"])
-    p.add_argument("--package", required=True, help="package name, e.g. lodash or @scope/name")
-    p.add_argument("--version", required=True)
-    p.add_argument("--previous", help="the previous version, for the change-based static checks")
+    p = sub.add_parser("detonate", help="install and run one release (package, MCP server, editor extension or "
+                                        "agent skill) sealed and write a signed verdict")
+    p.add_argument("--kind", default="package", choices=["package", "mcp_server", "ide_extension", "agent_skill"],
+                   help="package (npm, pypi), mcp_server (npm, pypi), ide_extension (vscode, openvsx), agent_skill (git)")
+    p.add_argument("--ecosystem", required=True, choices=["npm", "pypi", "vscode", "openvsx", "git"])
+    p.add_argument("--package", "--name", dest="package", required=True,
+                   help="lodash or @scope/name; publisher.extension for vscode/openvsx; host/owner/repo[#path] for git")
+    p.add_argument("--version", required=True, help="the version; for git, the full commit SHA")
+    p.add_argument("--previous", help="the previous version (or commit), for the change-based static checks")
+    p.add_argument("--mcp-command", help="MCP servers: the declared executable to start (default: the only one, the "
+                                         "one named after the package, or one with mcp in its name)")
+    p.add_argument("--mcp-arg", action="append", default=[], help="MCP servers: an argument for the server (repeat)")
     p.add_argument("--key", required=True, help="Ed25519 private key that signs the ledger and the verdict")
     p.add_argument("--out", default="quarantine", help="directory for the run (verdict, signature, ledger, logs)")
     p.add_argument("--seconds", type=int, default=1200, help="time budget for the whole detonation")
-    p.add_argument("--test-packages", help="test mode: serve the npm test packages in this directory "
-                                           "(e.g. tests/fixtures/quarantine) instead of the registry")
+    p.add_argument("--test-packages", help="test mode: serve the test subjects in this directory (npm packages, "
+                                           "Open VSX extensions, git skills; e.g. tests/fixtures/quarantine)")
     p.add_argument("--discard-home", action="store_true",
                    help="delete the sandbox home (installed packages) after the verdict is written")
     p.add_argument("--tsa", help="RFC 3161 TSA URL to timestamp the ledger head (writes timestamp.tsr)")
