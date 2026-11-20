@@ -85,7 +85,7 @@ SERVER = textwrap.dedent('''
     import json, sys
     for line in sys.stdin:
         msg = json.loads(line)
-        if "id" not in msg:
+        if "id" not in msg or "method" not in msg:  # a notification, or the client's answer to roots/list
             continue
         m = msg["method"]
         if m == "initialize":
