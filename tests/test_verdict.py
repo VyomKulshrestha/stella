@@ -154,3 +154,84 @@ def test_schema_files_match_the_code():
     assert set(schema["properties"]["verdict"]["enum"]) == set(verdict.VERDICT_AUTHORITY)
     sig_schema = json.loads((ROOT / "schemas" / "stella-signature-v1.schema.json").read_text(encoding="utf-8"))
     assert sig_schema["properties"]["schema"]["const"] == verdict.SIGNATURE_SCHEMA
+
+
+# -- subject kinds: MCP servers, editor extensions, agent skills ----------------------------------
+
+SHA = "9c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9d"
+PREV_SHA = "5e0b3f4c7a1d2e9f8b6c0d1e2f3a4b5c6d7e8f90"
+
+
+def _subject(kind, ecosystem, name, version):
+    subject = {"ecosystem": ecosystem, "name": name, "version": version,
+               "artifacts": [{"filename": "x", "url": "https://example.com/x", "sha256": "b" * 64}]}
+    if kind is not None:
+        subject = {"kind": kind, **subject}
+    return subject
+
+
+@pytest.mark.parametrize("kind,ecosystem,name,version,previous", [
+    (None, "npm", "lodash", "4.17.21", "4.17.20"),
+    ("package", "pypi", "requests", "2.34.2", None),
+    ("mcp_server", "npm", "@modelcontextprotocol/server-filesystem", "2.4.0", "2.3.0"),
+    ("mcp_server", "pypi", "mcp-server-fetch", "2026.11.18", None),
+    ("ide_extension", "openvsx", "esbenp.prettier-vscode", "12.4.0", "12.3.0"),
+    ("ide_extension", "vscode", "ms-python.python", "2026.2.0", None),
+    ("agent_skill", "git", "github.com/anthropics/skills#skills/pdf", SHA, PREV_SHA),
+    ("agent_skill", "git", "gitlab.com/acme/plugins", "a" * 64, None),
+])
+def test_each_kind_conforms(kind, ecosystem, name, version, previous):
+    doc = document(subject=_subject(kind, ecosystem, name, version),
+                   job={"id": "j", **({"previousVersion": previous} if previous else {})})
+    assert verdict.document_errors(doc) == []
+
+
+@pytest.mark.parametrize("kind,ecosystem,name,version,previous,needle", [
+    ("plugin", "npm", "x", "1.0.0", None, "subject.kind"),
+    (None, "vscode", "a.b", "1.0.0", None, "a package is one of"),
+    ("package", "git", "github.com/a/b", SHA, None, "a package is one of"),
+    ("ide_extension", "npm", "a.b", "1.0.0", None, "a ide_extension is one of"),
+    ("agent_skill", "openvsx", "a.b", "1.0.0", None, "a agent_skill is one of"),
+    ("ide_extension", "openvsx", "no-dot", "1.0.0", None, "publisher.extension"),
+    ("agent_skill", "git", "github.com/a/b", "main", None, "full commit SHA"),
+    ("agent_skill", "git", "github.com/a/b", SHA[:12], None, "full commit SHA"),
+    ("agent_skill", "git", "a/b", SHA, None, "host/owner/repo"),
+    ("agent_skill", "git", "github.com/a/b", SHA, "v1.2", "previous commit's full SHA"),
+])
+def test_kind_departures_are_named(kind, ecosystem, name, version, previous, needle):
+    doc = document(subject=_subject(kind, ecosystem, name, version),
+                   job={"id": "j", **({"previousVersion": previous} if previous else {})})
+    errors = verdict.document_errors(doc)
+    assert any(needle in e for e in errors), errors
+
+
+def test_schema_enums_match_the_code():
+    schema = json.loads((ROOT / "schemas" / "stella-package-verdict-v1.schema.json").read_text(encoding="utf-8"))
+    subject = schema["properties"]["subject"]
+    assert subject["properties"]["kind"]["enum"] == list(verdict.KINDS)
+    assert subject["properties"]["ecosystem"]["enum"] == list(verdict.ECOSYSTEMS)
+    assert "kind" not in subject["required"]  # absent means package: package verdicts keep their shape
+    pairs = {}
+    for rule in subject["allOf"]:
+        cond = rule["if"]
+        kinds = (["package"] if "not" in cond else
+                 cond["properties"]["kind"].get("enum") or [cond["properties"]["kind"]["const"]])
+        eco = rule["then"]["properties"]["ecosystem"]
+        for k in kinds:
+            pairs.setdefault(k, set()).update(eco.get("enum") or [eco["const"]])
+    assert pairs == {k: set(v) for k, v in verdict.KIND_ECOSYSTEMS.items()}
+    assert schema["$defs"]["commit"]["pattern"] == "^([0-9a-f]{40}|[0-9a-f]{64})$"
+
+
+def test_the_verifier_names_the_kind(tmp_path):
+    key = keys.generate()
+    head, records = _ledger(tmp_path / "ledger.jsonl", key)
+    doc = document(head=head, records=records, key_id=keys.key_id(key.public_key()),
+                   subject=_subject("ide_extension", "openvsx", "esbenp.prettier-vscode", "12.4.0"))
+    sig = verdict.sign_document(doc, key.sign, keys.public_raw(key.public_key()))
+    (tmp_path / "verdict.json").write_text(json.dumps(doc))
+    (tmp_path / "verdict.sig.json").write_text(json.dumps(sig))
+    shutil.copy(ROOT / "blackbox" / "verdict.py", tmp_path / "verify_verdict.py")
+    proc = subprocess.run([sys.executable, "-I", "verify_verdict.py", "verdict.json", "--ledger", "ledger.jsonl"],
+                          cwd=tmp_path, capture_output=True, text=True)
+    assert proc.stdout.startswith("VERIFIED: ide_extension openvsx esbenp.prettier-vscode@12.4.0"), proc.stdout

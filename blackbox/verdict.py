@@ -1,6 +1,10 @@
 """Stella package verdict (`stella-package-verdict-v1`): check, sign and verify.
 
-`stella detonate` installs and runs one package release sealed and writes a verdict document, an
+The subject is a package release (npm, PyPI) or, with `subject.kind`, an MCP server published as a
+package, an editor extension (Visual Studio Marketplace, Open VSX) or an agent skill or plugin in a
+git repository at one commit. A document without `subject.kind` is about a package.
+
+`stella detonate` installs and runs one release sealed and writes a verdict document, an
 Ed25519 signature envelope and the run's hash-chained ledger. This module is deliberately standalone
 (standard library + `cryptography`, no other Stella imports): every detonation ships it as
 `verify_verdict.py`, so anyone can check a verdict without installing Stella:
@@ -36,8 +40,22 @@ VERDICT_AUTHORITY = {
     "not_run": "require_review",
     "no_harm_observed": "allow",
 }
-ECOSYSTEMS = ("npm", "pypi")
+KINDS = ("package", "mcp_server", "ide_extension", "agent_skill")
+DEFAULT_KIND = "package"
+ECOSYSTEMS = ("npm", "pypi", "vscode", "openvsx", "git")
+KIND_ECOSYSTEMS = {
+    "package": ("npm", "pypi"),
+    "mcp_server": ("npm", "pypi"),
+    "ide_extension": ("vscode", "openvsx"),
+    "agent_skill": ("git",),
+}
+# phase names a detonation may list in conditions.phases (others may be added; the list is open)
+PHASES = ("install", "scripts", "load", "bins", "load-1d", "load-30d", "load-ci", "scripts-ci", "install-ci",
+          "mcp-initialize", "mcp-list", "activate", "activate-1d", "activate-30d", "activate-ci", "skill-scripts")
 LABELS = ("observed", "inferred")
+_EXTENSION_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,99}\.[A-Za-z0-9][A-Za-z0-9._-]{0,99}")
+_GIT_NAME = re.compile(r"[a-z0-9][a-z0-9.-]{0,99}/[A-Za-z0-9._-]{1,100}/[A-Za-z0-9._-]{1,100}(?:#[A-Za-z0-9._/-]{1,300})?")
+_COMMIT = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 RECORD_DOMAIN = b"blackbox-record-v1"
 CHECKPOINT_DOMAIN = b"blackbox-checkpoint-v1"
 RECORD_FIELDS = ("index", "t_ns", "kind", "label", "body", "prev_hash")
@@ -126,11 +144,25 @@ def document_errors(doc: Any) -> list[str]:
     if not isinstance(subject, dict):
         out.append("subject: expected an object")
     else:
-        _keys(subject, ("ecosystem", "name", "version", "artifacts"), (), "subject", out)
-        if subject.get("ecosystem") not in ECOSYSTEMS:
+        _keys(subject, ("ecosystem", "name", "version", "artifacts"), ("kind",), "subject", out)
+        kind = subject.get("kind", DEFAULT_KIND)
+        ecosystem = subject.get("ecosystem")
+        if kind not in KINDS:
+            out.append(f"subject.kind: expected one of {list(KINDS)} (absent means {DEFAULT_KIND!r})")
+        elif ecosystem not in KIND_ECOSYSTEMS[kind]:
+            out.append(f"subject.ecosystem: a {kind} is one of {list(KIND_ECOSYSTEMS[kind])}")
+        if ecosystem not in ECOSYSTEMS:
             out.append(f"subject.ecosystem: expected one of {list(ECOSYSTEMS)}")
         _str(subject.get("name"), "subject.name", out)
         _str(subject.get("version"), "subject.version", out)
+        name, version = subject.get("name"), subject.get("version")
+        if ecosystem in ("vscode", "openvsx") and isinstance(name, str) and not _EXTENSION_NAME.fullmatch(name):
+            out.append("subject.name: an extension is named publisher.extension")
+        if ecosystem == "git":
+            if isinstance(name, str) and not _GIT_NAME.fullmatch(name):
+                out.append("subject.name: a git subject is named host/owner/repo with an optional #path")
+            if isinstance(version, str) and not _COMMIT.fullmatch(version):
+                out.append("subject.version: a git subject's version is the full commit SHA (40 or 64 lowercase hex)")
         artifacts = subject.get("artifacts")
         if not isinstance(artifacts, list):
             out.append("subject.artifacts: expected a list")
@@ -155,6 +187,10 @@ def document_errors(doc: Any) -> list[str]:
         for key in ("id", "previousVersion"):
             if key in job:
                 _str(job[key], f"job.{key}", out)
+        previous = job.get("previousVersion")
+        if (isinstance(subject, dict) and subject.get("ecosystem") == "git" and isinstance(previous, str)
+                and not _COMMIT.fullmatch(previous)):
+            out.append("job.previousVersion: for a git subject, the previous commit's full SHA")
     verdict = doc.get("verdict")
     if verdict not in VERDICT_AUTHORITY:
         out.append(f"verdict: expected one of {list(VERDICT_AUTHORITY)}")
@@ -388,8 +424,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.out:
         Path(args.out).write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
     subject = record["subject"]
+    kind = f"{subject.get('kind')} " if subject.get("kind", DEFAULT_KIND) != DEFAULT_KIND else ""
     print(("VERIFIED" if record["all_checks_pass"] else "FAILED")
-          + f": {subject.get('ecosystem')} {subject.get('name')}@{subject.get('version')} -> {record['verdict']}"
+          + f": {kind}{subject.get('ecosystem')} {subject.get('name')}@{subject.get('version')} -> {record['verdict']}"
           + f" (key {record['key_id']})")
     for name, value in record["checks"].items():
         print(f"  {name:<24} {value}")
