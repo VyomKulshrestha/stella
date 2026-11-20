@@ -529,6 +529,56 @@ def cmd_keys(args) -> int:
     return 0
 
 
+def cmd_detonate(args) -> int:
+    from blackbox.detonate import detonate
+
+    result = detonate(
+        args.ecosystem, args.package, args.version, Path(args.key), Path(args.out), previous=args.previous,
+        seconds=args.seconds, test_packages=Path(args.test_packages) if args.test_packages else None,
+        keep_home=not args.discard_home, tsa_url=args.tsa,
+    )
+    doc = result.document
+    print(f"run:       {result.run_dir}")
+    print(f"verdict:   {doc['verdict']}  authority: {doc['authority']}  "
+          f"({doc['subject']['ecosystem']} {doc['subject']['name']}@{doc['subject']['version']})")
+    for reason in doc["reasons"]:
+        print(f"  {reason['label']:<8} {reason['rule']}: {reason['detail']}")
+    for finding in doc["static"]:
+        print(f"  static   {finding['check']}: {finding['detail']}")
+    print(f"phases:    {', '.join(doc['conditions']['phases']) or 'none'} ({doc['conditions']['seconds']} s)")
+    print(f"ledger:    {doc['ledger']['records']} records, head {doc['ledger']['head'][:16]}..., key {doc['ledger']['keyId']}")
+    print(f"verify:    python {result.run_dir / 'verify_verdict.py'} {result.run_dir / 'verdict.json'} "
+          f"--ledger {result.run_dir / 'ledger.jsonl'}")
+    return 0
+
+
+def cmd_verify_verdict(args) -> int:
+    from blackbox import verdict
+
+    argv = [args.verdict]
+    if args.signature:
+        argv += ["--signature", args.signature]
+    if args.ledger:
+        argv += ["--ledger", args.ledger]
+    if args.expect_key_id:
+        argv += ["--expect-key-id", args.expect_key_id]
+    if args.out:
+        argv += ["--out", args.out]
+    return verdict.main(argv)
+
+
+def cmd_quarantine_worker(args) -> int:
+    from blackbox.quarantine_worker import WorkerError, run_worker
+
+    try:
+        run_worker(args.darwin_url, Path(args.key), Path(args.out), once=args.once, worker=args.worker,
+                   poll_seconds=args.poll_seconds, seconds=args.seconds)
+    except WorkerError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="blackbox", description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -762,6 +812,42 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--db", default="studies.db")
     p.add_argument("--active-only", action="store_true")
     p.set_defaults(func=cmd_keys)
+
+    p = sub.add_parser("detonate", help="install and run one package release sealed and write a signed verdict")
+    p.add_argument("--ecosystem", required=True, choices=["npm", "pypi"])
+    p.add_argument("--package", required=True, help="package name, e.g. lodash or @scope/name")
+    p.add_argument("--version", required=True)
+    p.add_argument("--previous", help="the previous version, for the change-based static checks")
+    p.add_argument("--key", required=True, help="Ed25519 private key that signs the ledger and the verdict")
+    p.add_argument("--out", default="quarantine", help="directory for the run (verdict, signature, ledger, logs)")
+    p.add_argument("--seconds", type=int, default=1200, help="time budget for the whole detonation")
+    p.add_argument("--test-packages", help="test mode: serve the npm test packages in this directory "
+                                           "(e.g. tests/fixtures/quarantine) instead of the registry")
+    p.add_argument("--discard-home", action="store_true",
+                   help="delete the sandbox home (installed packages) after the verdict is written")
+    p.add_argument("--tsa", help="RFC 3161 TSA URL to timestamp the ledger head (writes timestamp.tsr)")
+    p.set_defaults(func=cmd_detonate)
+
+    p = sub.add_parser("verify-verdict", help="verify a package verdict, its signature and optionally its ledger")
+    p.add_argument("verdict", help="verdict.json")
+    p.add_argument("--signature", help="signature envelope (default: verdict.sig.json beside the verdict)")
+    p.add_argument("--ledger", help="the run's ledger.jsonl")
+    p.add_argument("--expect-key-id", help="the Stella key id you expect")
+    p.add_argument("--out", help="write the verification record here")
+    p.set_defaults(func=cmd_verify_verdict)
+
+    p = sub.add_parser("quarantine-worker",
+                       help="claim releases from Darwin, detonate them, post verdicts (token in $DARWIN_QUARANTINE_TOKEN)")
+    p.add_argument("--darwin-url", required=True, help="Darwin Cloud base URL (https)")
+    p.add_argument("--key", required=True, help="Ed25519 private key that signs ledgers and verdicts")
+    mode = p.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--once", action="store_true", help="handle at most one job, then exit")
+    mode.add_argument("--loop", action="store_true", help="keep claiming jobs")
+    p.add_argument("--out", default="quarantine", help="directory for run records")
+    p.add_argument("--worker", help="worker name sent with each claim (default: stella-<hostname>)")
+    p.add_argument("--poll-seconds", type=int, default=30, help="wait between claims when there is nothing to do")
+    p.add_argument("--seconds", type=int, help="time budget per detonation (default 1200)")
+    p.set_defaults(func=cmd_quarantine_worker)
 
     p = sub.add_parser("verify-seal", help="recompute a commitment after the reveal")
     p.add_argument("commitment")
