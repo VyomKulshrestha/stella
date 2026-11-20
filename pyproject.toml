@@ -22,7 +22,7 @@ include = ["blackbox*"]
 
 [tool.setuptools.package-data]
 # the stub vscode API and activation driver mounted into an editor-extension detonation
-blackbox = ["vscode_host/*.js", "vscode_host/*.mjs"]
+blackbox = ["vscode_host/*.js", "vscode_host/*.mjs", "data/*.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -296,6 +296,94 @@ def change_notes(cur: dict[str, tuple[bytes, int]], prev: dict[str, tuple[bytes,
             + (f" (added: {ps._paths(sorted(added))})" if added else "")]
 
 
+# -- what the scripts import but the skill does not declare -------------------------------------
+
+IMPORT_TABLE = Path(__file__).resolve().parent / "data" / "python_import_names.json"
+MAX_IMPORTS = 30
+_DIST_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")
+
+
+def _normalize(name: str) -> str:
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
+def import_table() -> tuple[dict[str, str | None], frozenset[str]]:
+    data = json.loads(IMPORT_TABLE.read_text(encoding="utf-8"))
+    return dict(data["distributions"]), frozenset(data["no_exact"])
+
+
+def _top_imports(text: str) -> set[str]:
+    """Top-level modules a Python script imports (absolute imports only). The source is parsed, never
+    run; a file Python cannot parse is read with the package checks' import pattern instead."""
+    import ast
+
+    try:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return {m.group(1).split(".")[0] for m in ps._PY_IMPORT.finditer(text)}
+    out: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            out.update(alias.name.split(".")[0] for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+            out.add(node.module.split(".")[0])
+    return out
+
+
+def undeclared_imports(files: dict[str, tuple[bytes, int]], lay: dict[str, Any]) -> list[str]:
+    """Modules the declared Python scripts import that are neither the standard library nor part of
+    the skill itself (a sibling `x.py` or package `x/`)."""
+    import sys
+
+    local = {posixpath.splitext(posixpath.basename(p))[0] for p in files if p.endswith(".py")}
+    local |= {part for p in files if p.endswith(".py") for part in p.split("/")[:-1]}
+    found: set[str] = set()
+    for script in lay["scripts"]:
+        if script["interp"] == "python":
+            found |= _top_imports(files[script["path"]][0].decode("utf-8", "replace"))
+    stdlib = set(sys.stdlib_module_names) | {"__future__", "__main__"}
+    return sorted(m for m in found if m and m not in stdlib and m not in local and m.isidentifier())[:MAX_IMPORTS]
+
+
+def resolve_imports(modules: list[str], pypi, declared: set[str]) -> tuple[list[dict[str, str]], list[str]]:
+    """([{module, distribution, resolvedBy}], unresolved modules). A module resolves through the
+    table kept in the repo, or to the PyPI project of exactly its name (as PyPI normalizes names)
+    when PyPI's JSON API confirms that project exists; never to a guessed name. A distribution the
+    skill's requirements already name is skipped."""
+    table, no_exact = import_table()
+    resolved: list[dict[str, str]] = []
+    unresolved: list[str] = []
+    for module in modules:
+        if module in table:
+            dist, how = table[module], "table"
+        elif module in no_exact or module.lower() in no_exact:
+            dist, how = None, "table"
+        else:
+            dist, how = None, "pypi"
+            try:
+                doc = pypi.json(f"https://pypi.org/pypi/{urllib.parse.quote(module)}/json")
+                name = (doc.get("info") or {}).get("name") if isinstance(doc, dict) else None
+                if isinstance(name, str) and _normalize(name) == _normalize(module):
+                    dist = name
+            except (StaticError, ValueError):
+                dist = None
+        if not dist or not _DIST_NAME.fullmatch(dist):
+            unresolved.append(module)
+        elif _normalize(dist) not in declared:
+            resolved.append({"module": module, "distribution": dist, "resolvedBy": how})
+    return resolved, unresolved
+
+
+def _requirement_names(files: dict[str, tuple[bytes, int]], requirements: list[str]) -> set[str]:
+    names: set[str] = set()
+    for path in requirements:
+        for line in files.get(path, (b"", 0))[0].decode("utf-8", "replace").splitlines():
+            m = re.match(r"\s*([A-Za-z0-9][A-Za-z0-9._-]*)", line)
+            if m and not line.lstrip().startswith(("#", "-")):
+                names.add(_normalize(m.group(1)))
+    return names
+
+
 # -- fetching -----------------------------------------------------------------------------------
 
 
@@ -358,7 +446,7 @@ def _verification_problem(v: git_objects.Verification) -> str | None:
 
 
 def check(name: str, version: str, previous: str | None, src=None,
-          job_artifacts: list[dict] | None = None) -> StaticResult:
+          job_artifacts: list[dict] | None = None, pypi=None) -> StaticResult:
     host, owner, repo, path = parse_name(name)
     src = src or source()
     result = StaticResult("git", name, version, previous)
@@ -413,6 +501,9 @@ def check(name: str, version: str, previous: str | None, src=None,
                     result.notes.append(f"the previous archive could not be read ({esc(exc)})")
     found, lay = findings(files, prev_files, previous)
     result.findings += found
+    modules = undeclared_imports(files, lay)
+    added, unresolved = (resolve_imports(modules, pypi or ps.HttpSource(), _requirement_names(files, lay["requirements"]))
+                         if modules else ([], []))
     if prev_files is not None:
         result.notes += change_notes(files, prev_files, previous)
     if not lay["skills"]:
@@ -428,6 +519,7 @@ def check(name: str, version: str, previous: str | None, src=None,
         "scripts": lay["scripts"], "requirements": lay["requirements"], "plugin": lay["plugin"],
         "hooks": sorted(esc(h, 60) for h in lay["hooks"]), "mcp_servers": [esc(s, 60) for s in lay["mcp_servers"]],
         "files": len(files),
+        "undeclared": added, "unresolved_imports": [esc(m, 60) for m in unresolved],
         "commit": {"commit": version, "tree": verification.tree, "archive_tree": verification.archive_tree,
                    "exact": verification.matches, "left_out": [esc(p, 120) for p in left_out][:50],
                    "left_out_total": len(left_out)},

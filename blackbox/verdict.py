@@ -227,8 +227,24 @@ def document_errors(doc: Any) -> list[str]:
     if not isinstance(conditions, dict):
         out.append("conditions: expected an object")
     else:
-        _keys(conditions, ("phases", "seconds", "network", "honeytokens", "image", "stella"), ("runtime",),
-              "conditions", out)
+        _keys(conditions, ("phases", "seconds", "network", "honeytokens", "image", "stella"),
+              ("runtime", "addedDependencies"), "conditions", out)
+        added = conditions.get("addedDependencies")
+        if "addedDependencies" in conditions:
+            if not isinstance(added, list):
+                out.append("conditions.addedDependencies: expected a list")
+            else:
+                for i, dep in enumerate(added):
+                    where = f"conditions.addedDependencies[{i}]"
+                    if not isinstance(dep, dict):
+                        out.append(f"{where}: expected an object")
+                        continue
+                    _keys(dep, ("module", "distribution", "resolvedBy"), ("version",), where, out)
+                    for key in ("module", "distribution", "version"):
+                        if key in dep:
+                            _str(dep[key], f"{where}.{key}", out)
+                    if dep.get("resolvedBy") not in ("table", "pypi"):
+                        out.append(f"{where}.resolvedBy: expected 'table' or 'pypi'")
         runtime = conditions.get("runtime")
         if "runtime" in conditions:
             if not isinstance(runtime, dict):

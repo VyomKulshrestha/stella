@@ -118,6 +118,21 @@
             "node": { "type": "string", "minLength": 1 },
             "python": { "type": "string", "minLength": 1 }
           }
+        },
+        "addedDependencies": {
+          "type": "array",
+          "description": "Agent skills: distributions installed in the sandbox for modules the skill's scripts import but do not declare. resolvedBy: table (Stella's module-to-distribution table) or pypi (the PyPI project of exactly the module's name).",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["module", "distribution", "resolvedBy"],
+            "properties": {
+              "module": { "type": "string", "minLength": 1 },
+              "distribution": { "type": "string", "minLength": 1 },
+              "resolvedBy": { "enum": ["table", "pypi"] },
+              "version": { "type": "string", "minLength": 1 }
+            }
+          }
         }
       }
     },

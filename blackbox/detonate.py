@@ -871,15 +871,21 @@ def skill_env() -> dict[str, str]:
 
 
 def skill_plan(archive: str, install_dir: str, subject_path: str, requirements: list[str],
-               scripts: list[dict[str, Any]]) -> list[Phase]:
+               scripts: list[dict[str, Any]], undeclared: list[str] | None = None) -> list[Phase]:
     import shlex
 
     q = shlex.quote
     target = f"{HOME}/{install_dir}"
     install = (f"{SYSTEM_PYTHON} -I -S -c {q(_UNPACK_GIT)} {q(INCOMING + '/' + archive)} {q(target)} "
                f"{q(subject_path)} || exit 3\nrc=0\n")
+    pip = f"{PROJECT}/.venv/bin/pip install --no-input"
     for req in requirements:
-        install += f"{PROJECT}/.venv/bin/pip install --no-input -r {q(target + '/' + req)} || rc=4\n"
+        install += f"{pip} -r {q(target + '/' + req)} || rc=4\n"
+    if undeclared:
+        # what the scripts import but the skill does not declare (skill_static.resolve_imports): all at
+        # once, else one by one so that one that fails does not keep the others out
+        dists = " ".join(q(d) for d in undeclared)
+        install += f"{pip} {dists} || {{ for d in {dists}; do {pip} \"$d\" || rc=5; done; }}\n"
     install += "exit $rc\n"
     interp = {"python": f"{PROJECT}/.venv/bin/python", "bash": "bash", "sh": "sh", "node": "node"}
     lines = []
@@ -1487,6 +1493,7 @@ def detonate(
                                         "as a server")
     reports = _activation_reports(run_dir, phases_run) if kind == "ide_extension" else []
     script_exits = _script_exits(run_dir) if kind == "agent_skill" else []
+    added = _added_dependencies(home, static) if kind == "agent_skill" and installed else []
 
     final = snapshots[-1][1] if snapshots else {}
     before = snapshots[0][1] if snapshots else {}
@@ -1516,7 +1523,7 @@ def detonate(
     elapsed = int(time.time() - started)
     artifacts = _artifacts(static, gateway, ecosystem, name, version, notes)
     limitations = _limitations(seconds, static, phases_run, notes, previous, installed, platform, kind, mcp, reports,
-                               script_exits, node)
+                               script_exits, node, added)
     run_phases = [p.name for p in phases_run if p.skipped is None]
 
     ledger_path = run_dir / "ledger.jsonl"
@@ -1602,6 +1609,7 @@ def detonate(
             "honeytokens": list(dict.fromkeys(p.where for p in plants)), "image": image_ref,
             "stella": f"{__version__}+{code_digest()}",
             **({"runtime": {k: runtime[k] for k in ("node", "python") if k in runtime}} if runtime else {}),
+            **({"addedDependencies": added} if added else {}),
         },
         "ledger": {"head": final_record["hash"], "records": records, "keyId": key_id(private_key.public_key())},
         "decidedAt": verdict_mod.utc_now(),
@@ -1751,7 +1759,8 @@ def _kind_setup(kind: str, ecosystem: str, name: str, version: str, static, run_
             plan = plan[:1]  # a declarative extension (themes, grammars, snippets): no code to activate
         return plan, mounts
     extra = static.extra
-    return skill_plan(filename, extra["install_dir"], extra["path"], extra["requirements"], extra["scripts"]), mounts
+    return skill_plan(filename, extra["install_dir"], extra["path"], extra["requirements"], extra["scripts"],
+                      [d["distribution"] for d in extra.get("undeclared") or []]), mounts
 
 
 def _tree_subject(kind: str, ecosystem: str, name: str, static) -> str:
@@ -1883,6 +1892,20 @@ def _previous_listing(run_dir: Path, ecosystem: str, name: str, previous: str, r
     if record is None or not mcp_static.advertised(record)["answered"]:
         return None, f"the previous release {esc(previous)} did not answer initialize; descriptions were not compared"
     return record, None
+
+
+def _added_dependencies(home: Path, static) -> list[dict[str, str]]:
+    """The distributions installed for the scripts' undeclared imports, with the version pip chose,
+    as the venv's dist-info directories show them."""
+    out = []
+    for entry in static.extra.get("undeclared") or []:
+        dist_info = pypi_dist_info(home, entry["distribution"])
+        if dist_info is None:
+            continue
+        version = dist_info.rsplit("/", 1)[-1][: -len(".dist-info")].rpartition("-")[2]
+        out.append({"module": esc(entry["module"], 60), "distribution": esc(entry["distribution"], 100),
+                    "resolvedBy": entry["resolvedBy"], "version": esc(version, 40)})
+    return out
 
 
 def _script_exits(run_dir: Path) -> list[tuple[str, int]]:
@@ -2102,7 +2125,7 @@ def _artifacts(static, gateway: list[dict], ecosystem: str, name: str, version: 
 def _limitations(seconds: int, static, phases: list[PhaseResult], notes: list[str], previous: str | None,
                  installed: bool, platform: str = PLATFORM, kind: str = "package", mcp: dict | None = None,
                  reports: list[dict] | None = None, script_exits: list[tuple[str, int]] | None = None,
-                 node: "NodeChoice | None" = None) -> list[str]:
+                 node: "NodeChoice | None" = None, added: list[dict[str, str]] | None = None) -> list[str]:
     general = [text.format(platform=platform) for text in ALWAYS_LIMITATIONS
                if not (kind == "ide_extension" and text.startswith("Dependencies"))
                and not (kind == "agent_skill" and (text.startswith("The clock shift")
@@ -2141,12 +2164,22 @@ def _limitations(seconds: int, static, phases: list[PhaseResult], notes: list[st
                    f"(export-ignore paths or submodules: {', '.join(commit['left_out'][:4])}"
                    + (" and more" if commit["left_out_total"] > 4 else "") + "); they were neither checked nor run. "
                    "Every file the archive holds is the commit's.")
+    if kind == "agent_skill":
+        unresolved = static.extra.get("unresolved_imports") or []
+        if unresolved:
+            out.append(f"The scripts import modules no known distribution provides, so nothing was installed for them: "
+                       f"{', '.join(unresolved[:8])}" + (" and more" if len(unresolved) > 8 else "")
+                       + "; a script that needs one stops at its import.")
+        wanted = [d["distribution"] for d in static.extra.get("undeclared") or []]
+        got = {d["distribution"] for d in added or []}
+        missing = [d for d in wanted if d not in got]
+        if missing and installed:
+            out.append(f"Distributions resolved for undeclared imports could not be installed: {', '.join(esc(d, 60) for d in missing)}.")
     failed_scripts = [path for path, code in script_exits or [] if code != 0]
     if failed_scripts:
         out.append(f"{len(failed_scripts)} of {len(script_exits)} scripts exited with a non-zero code (by the phase's own "
                    f"output: {', '.join(esc(p, 60) for p in failed_scripts[:4])}"
-                   + (" and more" if len(failed_scripts) > 4 else "") + "); what they do after that point, for example "
-                   "once Python packages the skill tells the agent to install are present, was not seen.")
+                   + (" and more" if len(failed_scripts) > 4 else "") + "); what they do after that point was not seen.")
     if kind == "ide_extension" and static.extra.get("browser") and not static.extra.get("main"):
         out.append("The extension has only a browser (web worker) entry, which was not run.")
     for report in reports or []:
