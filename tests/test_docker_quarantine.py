@@ -230,6 +230,28 @@ def test_every_cpython_of_the_image_makes_a_venv_and_installs_a_wheel_unprivileg
         assert f"ok {version} /tmp/v{minor}/lib/python{minor}/site-packages/stella_probe/__init__.py" in lines
 
 
+PYTHON_SKILL = "145882a9d337c8f0560fcc13996ffdb1e57753a9"
+
+
+def test_a_skill_runs_on_the_python_its_script_declares(key, tmp_path):
+    """The fixture's script declares requires-python >=3.13 in its inline metadata (PEP 723) and prints
+    the interpreter that runs it: the venv's, made with the newest installed minor."""
+    from blackbox.detonate import python_minors
+
+    result = detonate("git", "github.com/stella-quarantine-test/python-version", PYTHON_SKILL, key, tmp_path / "out",
+                      test_packages=FIXTURES, kind="agent_skill")
+    doc = result.document
+    assert doc["verdict"] == "no_harm_observed", doc["reasons"]
+    minors = python_minors((result.run_dir / "phases" / "setup.stdout.txt").read_text())
+    newest = minors[max(minors, key=lambda m: tuple(int(p) for p in m.split(".")))]
+    assert newest.startswith("3.14.") and doc["conditions"]["runtime"]["python"] == newest
+    printed = (result.run_dir / "phases" / "skill-scripts.stdout.txt").read_text()
+    assert f"python {newest} /home/agent/project/.venv" in printed
+    assert (f"Python {newest}: the newest installed minor requires-python admits (requires-python at least 3.13, "
+            "declared in scripts/version.py)") in result.outcome["notes"]
+    _verified(result, key)
+
+
 def test_a_release_no_installed_node_fits_runs_on_the_lts_and_says_so(key, tmp_path):
     result = detonate("npm", "@stella-quarantine-test/old-engines", "1.0.0", key, tmp_path / "out", test_packages=FIXTURES)
     doc = result.document

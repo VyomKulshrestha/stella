@@ -50,7 +50,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from blackbox import PROTOCOL_VERSION, __version__
-from blackbox import node_versions, package_static, verdict as verdict_mod
+from blackbox import node_versions, package_static, python_versions, verdict as verdict_mod
 from blackbox.authority import AuthorityDecision, Verdict
 from blackbox.canonical import canonical_json, sha256_hex
 from blackbox.evidence import Label
@@ -73,12 +73,12 @@ DROP_PRIVILEGES = ["setpriv", "--reuid=1000", "--regid=1000", "--clear-groups", 
                    "--inh-caps=-all", "--bounding-set=-all", "--"]
 DEFAULT_SECONDS = 1200
 NPM_USERCONFIG = ".config/npm/npmrc"
-SITE_PACKAGES = "project/.venv/lib/python3.12/site-packages"
+SITE_PACKAGES = f"project/.venv/lib/python{python_versions.DEFAULT_MINOR}/site-packages"
 PROBE_ENV = "STELLA_QUARANTINE_TEST"
 NETWORK_DESCRIPTION = ("sealed --internal network with no route out; registry reads forwarded by a read-only "
                        "gateway that strips credentials; every other hostname resolves to a capture sink")
 PLATFORM = "linux/x86_64 (Debian 12), Node.js 22, npm 10, CPython 3.12"
-PHASE_CAPS = {"setup": 120, "install": 300, "scripts": 240, "load": 60, "bins": 75, "load-1d": 45,
+PHASE_CAPS = {"setup": 120, "venv": 120, "install": 300, "scripts": 240, "load": 60, "bins": 75, "load-1d": 45,
               "load-30d": 45, "load-ci": 45, "scripts-ci": 120, "install-ci": 180, "mcp-initialize": 60,
               "mcp-list": 90, "mcp-list-1d": 75, "mcp-list-30d": 75, "mcp-list-ci": 75, "activate": 60, "activate-1d": 50, "activate-30d": 50, "activate-ci": 50,
               "skill-scripts": 300}
@@ -153,9 +153,10 @@ ALWAYS_LIMITATIONS = (
 )
 
 
-def runtime_of(setup_stdout: str, node_major: str | None = None) -> dict[str, str]:
+def runtime_of(setup_stdout: str, node_major: str | None = None, python: str | None = None) -> dict[str, str]:
     """{"node", "npm", "python": version} as the setup phase printed them; with `node_major`, the
-    Node.js and npm of that installed major (setup lists every major the image carries)."""
+    Node.js and npm of that installed major (setup lists every major the image carries); with
+    `python`, that CPython (the project venv's) in place of the image's default `python3`."""
     found: dict[str, str] = {}
     for line in setup_stdout.splitlines():
         m = re.fullmatch(r"(node|npm) v?(\d+\.\d+\.\d+)|Python (\d+\.\d+\.\d+)", line.strip())
@@ -167,6 +168,8 @@ def runtime_of(setup_stdout: str, node_major: str | None = None) -> dict[str, st
             found["node"], npm = majors[node_major]
             if npm:
                 found["npm"] = npm
+    if python:
+        found["python"] = python
     return found
 
 
@@ -180,9 +183,37 @@ def node_majors(setup_stdout: str) -> dict[str, tuple[str, str | None]]:
     return out
 
 
-def platform_of(setup_stdout: str, node_major: str | None = None) -> str:
+def python_minors(setup_stdout: str) -> dict[str, str]:
+    """{minor: version} from the setup phase's `python-minor` lines (the CPythons the image carries)."""
+    out: dict[str, str] = {}
+    for line in setup_stdout.splitlines():
+        m = re.fullmatch(r"python-minor (3\.\d{1,2}) Python (3\.\d{1,2}\.\d{1,3})", line.strip())
+        if m and m[2].startswith(m[1] + "."):
+            out[m[1]] = m[2]
+    return out
+
+
+def venv_python(venv_stdout: str) -> str | None:
+    """The version the project venv's interpreter printed when it was created."""
+    for line in venv_stdout.splitlines():
+        m = re.fullmatch(r"Python (3\.\d{1,2}\.\d{1,3})", line.strip())
+        if m:
+            return m[1]
+    return None
+
+
+def site_packages(python: str | None) -> str:
+    """The project venv's site-packages for a CPython version (or minor); the default minor's when
+    there is none."""
+    minor = ".".join(str(python or "").split(".")[:2])
+    if not re.fullmatch(r"3\.\d{1,2}", minor):
+        return SITE_PACKAGES
+    return f"project/.venv/lib/python{minor}/site-packages"
+
+
+def platform_of(setup_stdout: str, node_major: str | None = None, python: str | None = None) -> str:
     """The runtime versions the setup phase printed, as a short description (PLATFORM if absent)."""
-    found = runtime_of(setup_stdout, node_major)
+    found = runtime_of(setup_stdout, node_major, python)
     if not found:
         return PLATFORM
     parts = ["linux/x86_64 (Debian 12)"]
@@ -620,20 +651,21 @@ def _normalize_dist(name: str) -> str:
     return re.sub(r"[-_.]+", "-", name).lower()
 
 
-def pypi_dist_info(home: Path, name: str, version: str | None = None) -> str | None:
-    """The workspace-relative dist-info directory of `name` (at `version`) in the project venv."""
-    site = home.joinpath(*SITE_PACKAGES.split("/"))
+def pypi_dist_info(home: Path, name: str, version: str | None = None, site: str = SITE_PACKAGES) -> str | None:
+    """The workspace-relative dist-info directory of `name` (at `version`) in the project venv, whose
+    site-packages is `site` (site_packages(), by the venv's CPython)."""
+    site_dir = home.joinpath(*site.split("/"))
     try:
-        entries = sorted(os.listdir(site))
+        entries = sorted(os.listdir(site_dir))
     except OSError:
         return None
     for entry in entries:
-        if not entry.endswith(".dist-info") or os.path.islink(site / entry):
+        if not entry.endswith(".dist-info") or os.path.islink(site_dir / entry):
             continue
         dist, _, ver = entry[: -len(".dist-info")].rpartition("-")
         if _normalize_dist(dist) == _normalize_dist(name) and (version is None or ver == version
                                                                 or _normalize_dist(ver) == _normalize_dist(version)):
-            return f"{SITE_PACKAGES}/{entry}"
+            return f"{site}/{entry}"
     return None
 
 
@@ -684,6 +716,18 @@ def npm_plan(name: str, version: str) -> list[Phase]:
         Phase("load-ci", ["node", "-e", _loader_js(name)], ci_env()),
         Phase("scripts-ci", ["npm", "rebuild", "--foreground-scripts"], ci_env()),
     ]
+
+
+IGNORE_REQUIRES_PYTHON = "--ignore-requires-python"
+
+
+def ignore_requires_python(plan: list[Phase]) -> None:
+    """pip's installs of the subject told to ignore its Requires-Python: for a release that admits no
+    CPython the image carries (blackbox/python_versions.py), which pip would refuse to install."""
+    for phase in plan:
+        if (len(phase.argv) > 1 and phase.argv[0] == f"{PROJECT}/.venv/bin/pip" and phase.argv[1] == "install"
+                and IGNORE_REQUIRES_PYTHON not in phase.argv):
+            phase.argv.insert(2, IGNORE_REQUIRES_PYTHON)
 
 
 def pypi_plan(name: str, version: str) -> list[Phase]:
@@ -746,7 +790,7 @@ def _pick(candidates: list[str], name: str, preferred: str | None) -> str | None
 
 
 def mcp_server_command(home: Path, ecosystem: str, name: str, version: str, preferred: str | None = None,
-                       args: list[str] | None = None) -> list[str] | None:
+                       args: list[str] | None = None, site: str = SITE_PACKAGES) -> list[str] | None:
     """How an MCP client would start the installed release: its declared executable (npx runs the
     package's bin, uvx its console script), else `node <main>` or `python -m <module>`."""
     args = list(args or [])
@@ -765,7 +809,7 @@ def mcp_server_command(home: Path, ecosystem: str, name: str, version: str, pref
         if main.startswith(("/", "..")) or not _SAFE_REL.fullmatch(main):
             return None
         return ["node", f"{PROJECT}/node_modules/{name}/{main}", *args]
-    dist = pypi_dist_info(home, name, version)
+    dist = pypi_dist_info(home, name, version, site)
     if dist is None:
         return None
     chosen = _pick(pypi_scripts(home, dist), name, preferred)
@@ -952,35 +996,35 @@ def _npm_pkg_dir(rel: str, pkg: str) -> str:
     return rel[: idx + len(marker)] if idx >= 0 else rel
 
 
-def pypi_record_mismatches(home: Path, phase: str) -> list[dict[str, str]]:
+def pypi_record_mismatches(home: Path, phase: str, site: str = SITE_PACKAGES) -> list[dict[str, str]]:
     """Files whose content no longer matches the hash pip wrote in the distribution's RECORD."""
     import base64
     import csv
 
     out: list[dict[str, str]] = []
-    site = home.joinpath(*SITE_PACKAGES.split("/"))
+    site_dir = home.joinpath(*site.split("/"))
     try:
-        entries = sorted(os.listdir(site))
+        entries = sorted(os.listdir(site_dir))
     except OSError:
         return out
     for entry in entries:
         if not entry.endswith(".dist-info"):
             continue
-        record = safe_read(home, f"{SITE_PACKAGES}/{entry}/RECORD", 16 * 1024 * 1024)
+        record = safe_read(home, f"{site}/{entry}/RECORD", 16 * 1024 * 1024)
         if record is None:
             continue
         dist = _normalize_dist(entry[: -len(".dist-info")].rpartition("-")[0])
         for row in csv.reader(io.StringIO(record.decode("utf-8", "replace"))):
             if len(row) < 2 or not row[1].startswith("sha256=") or row[0].endswith((".pyc", ".pyo")):
                 continue
-            rel = os.path.normpath(f"{SITE_PACKAGES}/{row[0]}").replace(os.sep, "/")
+            rel = os.path.normpath(f"{site}/{row[0]}").replace(os.sep, "/")
             if rel.startswith("..") or not rel.startswith("project/"):
                 continue
             data = safe_read(home, rel, MAX_HASH_BYTES)
             want = row[1][len("sha256="):]
             got = base64.urlsafe_b64encode(hashlib.sha256(data).digest()).rstrip(b"=").decode() if data is not None else None
             if got != want:
-                out.append({"phase": phase, "dist": dist, "path": rel[len(SITE_PACKAGES) + 1:] if rel.startswith(SITE_PACKAGES) else rel})
+                out.append({"phase": phase, "dist": dist, "path": rel[len(site) + 1:] if rel.startswith(site) else rel})
     return out
 
 
@@ -1386,6 +1430,8 @@ def detonate(
     gateway_ip = canary_ip = ""
     sandbox = None
     node = None
+    python = None
+    site = SITE_PACKAGES
     runtime: dict[str, str] = {}
     tree_subject = _tree_subject(kind, ecosystem, name, static)
 
@@ -1419,8 +1465,25 @@ def detonate(
                 env = _base_env(ecosystem, plants, test_nonce, node.major)
                 notes.append(f"Node.js {node.version}: {node.reason}"
                              + (f" (engines.node {range_words(node.range)})" if node.range else ""))
-            platform = platform_of(setup_text, node.major if node else None) if setup_text else PLATFORM
-            runtime = runtime_of(setup_text, node.major if node else None)
+            venv_version = None
+            if ecosystem in ("pypi", "git"):
+                # the project's venv, made with the CPython the release's Requires-Python admits
+                python = choose_python(kind, ecosystem, static, python_minors(setup_text))
+                made = sandbox.run_phase(Phase("venv", ["sh", "-c", _venv_script(python)], traced=False), env,
+                                         PHASE_CAPS["venv"], run_dir / "phases")
+                if made.exit_code != 0:
+                    raise DetonationError(f"creating the project's venv failed (exit {made.exit_code})")
+                venv_out = run_dir / "phases" / "venv.stdout.txt"
+                venv_version = venv_python(venv_out.read_text(encoding="utf-8", errors="replace")
+                                           if venv_out.exists() else "") or (python.version if python else None)
+                site = site_packages(venv_version)
+                if python is not None:
+                    notes.append(python_note(python, venv_version))
+                    if not python.matched and not python.unreadable and kind in ("package", "mcp_server"):
+                        ignore_requires_python(plan)
+            platform = (platform_of(setup_text, node.major if node else None, venv_version)
+                        if setup_text else PLATFORM)
+            runtime = runtime_of(setup_text, node.major if node else None, venv_version)
             snap, truncated = snapshot(home)
             snapshots.append(("setup", snap))
             for phase in plan:
@@ -1429,7 +1492,7 @@ def detonate(
                     phases_run.append(PhaseResult(phase.name, None, 0, skipped="the run's time budget was spent"))
                     incomplete = incomplete or f"the time budget ({seconds} s) ran out before phase {phase.name}"
                     continue
-                if not _fill_phase(phase, ecosystem, home, name, version, kind, mcp_command, mcp_args):
+                if not _fill_phase(phase, ecosystem, home, name, version, kind, mcp_command, mcp_args, site):
                     phases_run.append(PhaseResult(phase.name, None, 0, skipped="nothing to run"))
                     continue
                 timeout = min(PHASE_CAPS.get(phase.name, 60), remaining)
@@ -1454,14 +1517,14 @@ def detonate(
                 snapshots.append((phase.name, snap))
                 syscalls += sandbox.strace_events(phase.name)
                 if phase.name == "install":
-                    installed = _installed(kind, ecosystem, home, name, version, static, snap)
+                    installed = _installed(kind, ecosystem, home, name, version, static, snap, site)
                     if ecosystem == "npm":
                         own_scripts = npm_scripted_packages(home, snap)
                     if not installed:
                         incomplete = (f"the release could not be installed (install exited {result.exit_code}"
                                       + (", timed out" if result.timed_out else "") + ")")
                 if ecosystem in ("pypi", "git") and installed:
-                    record_mismatches += pypi_record_mismatches(home, phase.name)
+                    record_mismatches += pypi_record_mismatches(home, phase.name, site)
                 if result.timed_out:
                     notes.append(f"phase {phase.name} was stopped at its time limit")
             notes.extend(getattr(sandbox, "notes", []))
@@ -1483,7 +1546,7 @@ def detonate(
         if previous and installed and mcp.get("current", {}).get("answered"):
             prev_record, prev_note = _previous_listing(run_dir, ecosystem, name, previous, registry_dir, test_nonce,
                                                        int(started + seconds - time.time()), mcp_command, mcp_args,
-                                                       sandbox_factory, rng, node.major if node else None)
+                                                       sandbox_factory, rng, node.major if node else None, python)
             if prev_note:
                 notes.append(prev_note)
             mcp["previous_record"] = prev_record
@@ -1493,7 +1556,7 @@ def detonate(
                                         "as a server")
     reports = _activation_reports(run_dir, phases_run) if kind == "ide_extension" else []
     script_exits = _script_exits(run_dir) if kind == "agent_skill" else []
-    added = _added_dependencies(home, static) if kind == "agent_skill" and installed else []
+    added = _added_dependencies(home, static, site) if kind == "agent_skill" and installed else []
 
     final = snapshots[-1][1] if snapshots else {}
     before = snapshots[0][1] if snapshots else {}
@@ -1523,7 +1586,7 @@ def detonate(
     elapsed = int(time.time() - started)
     artifacts = _artifacts(static, gateway, ecosystem, name, version, notes)
     limitations = _limitations(seconds, static, phases_run, notes, previous, installed, platform, kind, mcp, reports,
-                               script_exits, node, added)
+                               script_exits, node, added, python)
     run_phases = [p.name for p in phases_run if p.skipped is None]
 
     ledger_path = run_dir / "ledger.jsonl"
@@ -1682,6 +1745,63 @@ def choose_node(kind: str, ecosystem: str, static, majors: dict[str, tuple[str, 
     choice = node_versions.choose(rng, available)
     return NodeChoice(choice.major, choice.version, choice.reason, choice.matched, rng,
                       choice.reason.startswith("engines.node could not be read"), installed)
+
+
+@dataclass
+class PythonChoice:
+    minor: str
+    version: str
+    reason: str
+    matched: bool
+    spec: str | None = None
+    unreadable: bool = False
+    installed: tuple[str, ...] = ()
+    declared_in: tuple[str, ...] = ()  # an agent skill's files that declare it
+
+
+def choose_python(kind: str, ecosystem: str, static, minors: dict[str, str]) -> PythonChoice | None:
+    """Which installed CPython makes the project's venv (None when the image lists none, as an older
+    image does: then the image's `python3` makes it). PyPI releases (packages and MCP servers, as uvx
+    starts them) follow their Requires-Python, read by the static checks; an agent skill follows the
+    requires-python its pyproject.toml and its scripts' inline metadata declare
+    (blackbox/python_versions.py)."""
+    if ecosystem not in ("pypi", "git") or not minors:
+        return None
+    info = static.extra.get("python") if isinstance(static.extra.get("python"), dict) else {}
+    spec = info.get("requires_python") if isinstance(info.get("requires_python"), str) else None
+    wheels = [w for w in info.get("wheels") or [] if isinstance(w, str)]
+    choice = python_versions.choose(spec, minors, package_static.wheel_minors(wheels, minors))
+    declared = tuple(d for d in info.get("declared_in") or [] if isinstance(d, str))
+    return PythonChoice(choice.minor, choice.version, choice.reason, choice.matched, spec, choice.unreadable,
+                        tuple(sorted(minors, key=lambda m: tuple(int(p) for p in m.split(".")))), declared)
+
+
+def python_note(python: PythonChoice, version: str | None = None) -> str:
+    """The notes line: "Python <version>: <reason> (requires-python <specifier in words>)"."""
+    where = f", declared in {', '.join(esc(d, 80) for d in python.declared_in[:3])}" if python.declared_in else ""
+    return (f"Python {version or python.version}: {python.reason}"
+            + (f" (requires-python {python_versions.spec_words(python.spec)}{where})" if python.spec else ""))
+
+
+def _python_limitation(python: PythonChoice, kind: str) -> str | None:
+    """Why the CPython that ran may not be one the subject accepts, when that is so."""
+    if python.matched:
+        return None
+    what = "The skill's requires-python" if kind == "agent_skill" else "requires-python"
+    spec = python_versions.spec_words(python.spec)
+    if python.unreadable:
+        how = ("its scripts ran on" if kind == "agent_skill"
+               else "the release ran on")
+        tail = "" if kind == "agent_skill" else ", as pip installs a release whose requires-python it cannot read"
+        return (f"{what} ({spec}) could not be read; {how} CPython {python.version}, the default{tail}; code that "
+                "needs another Python may have behaved differently.")
+    if kind == "agent_skill":
+        return (f"{what} ({spec}) admits none of the image's CPython minors ({', '.join(python.installed)}); its "
+                f"scripts ran on CPython {python.version}, the default; code that needs another Python may have "
+                "behaved differently.")
+    return (f"{what} ({spec}) admits none of the image's CPython minors ({', '.join(python.installed)}); the release "
+            f"ran on CPython {python.version}, the default, installed with pip's --ignore-requires-python (pip refuses "
+            "it otherwise); code that needs another Python may have behaved differently.")
 
 
 def _check_mcp_options(kind: str, mcp_command: str | None, mcp_args: list[str] | None) -> list[str]:
@@ -1847,9 +1967,11 @@ def _mcp_findings(mcp: dict[str, Any], static, notes: list[str], previous: str |
 
 def _previous_listing(run_dir: Path, ecosystem: str, name: str, previous: str, registry_dir: Path | None,
                       test_nonce: str | None, remaining: int, mcp_command: str | None, mcp_args: list[str],
-                      sandbox_factory, rng, node_major: str | None = None) -> tuple[dict[str, Any] | None, str | None]:
+                      sandbox_factory, rng, node_major: str | None = None,
+                      python: PythonChoice | None = None) -> tuple[dict[str, Any] | None, str | None]:
     """Install the previous release in a sandbox of its own and record what it advertises, for the
-    description-change check. Only its listing is used: nothing it does is scored in this verdict."""
+    description-change check, on the runtimes this release ran on. Only its listing is used: nothing
+    it does is scored in this verdict."""
     from blackbox import mcp_static
 
     if remaining < 60:
@@ -1869,14 +1991,17 @@ def _previous_listing(run_dir: Path, ecosystem: str, name: str, previous: str, r
         install = Phase("install", ["npm", "install", "--no-audit", "--no-fund", f"{name}@{previous}"], traced=False)
     else:
         install = Phase("install", [f"{PROJECT}/.venv/bin/pip", "install", f"{name}=={previous}"], traced=False)
+        if python is not None and not python.matched and not python.unreadable:
+            ignore_requires_python([install])
     listing = Phase("mcp-list", [], traced=False)
     try:
         sandbox.start()
-        if sandbox.run_phase(Phase("setup", ["sh", "-c", _setup_script(ecosystem)], traced=False), env,
-                             PHASE_CAPS["setup"], base / "phases").exit_code != 0:
+        if sandbox.run_phase(Phase("setup", ["sh", "-c", _setup_script(ecosystem, _venv_interpreter(python))],
+                                   traced=False), env, PHASE_CAPS["setup"], base / "phases").exit_code != 0:
             return None, "the previous release's tools were not listed: its sandbox could not be set up"
         sandbox.run_phase(install, env, min(PHASE_CAPS["install"], max(30, remaining - 60)), base / "phases")
-        command = mcp_server_command(home, ecosystem, name, previous, mcp_command, mcp_args)
+        command = mcp_server_command(home, ecosystem, name, previous, mcp_command, mcp_args,
+                                     site_packages(python.version if python else None))
         if command is None:
             return None, f"the previous release {esc(previous)} has no MCP server to start"
         listing.argv = command
@@ -1894,12 +2019,12 @@ def _previous_listing(run_dir: Path, ecosystem: str, name: str, previous: str, r
     return record, None
 
 
-def _added_dependencies(home: Path, static) -> list[dict[str, str]]:
+def _added_dependencies(home: Path, static, site: str = SITE_PACKAGES) -> list[dict[str, str]]:
     """The distributions installed for the scripts' undeclared imports, with the version pip chose,
     as the venv's dist-info directories show them."""
     out = []
     for entry in static.extra.get("undeclared") or []:
-        dist_info = pypi_dist_info(home, entry["distribution"])
+        dist_info = pypi_dist_info(home, entry["distribution"], site=site)
         if dist_info is None:
             continue
         version = dist_info.rsplit("/", 1)[-1][: -len(".dist-info")].rpartition("-")[2]
@@ -1985,23 +2110,43 @@ def _base_env(ecosystem: str, plants: list[Plant], test_nonce: str | None,
     return env
 
 
-def _setup_script(ecosystem: str) -> str:
-    venv = f" && python3 -m venv {PROJECT}/.venv" if ecosystem in ("pypi", "git") else ""
+# every CPython minor the image carries (sandbox/Dockerfile.quarantine), for the requires-python choice
+_PYTHON_LIST = ('[ -r /opt/python/versions ] && while read -r m rest; do [ -x "/usr/local/bin/python$m" ] && '
+                'echo "python-minor $m $("/usr/local/bin/python$m" -V 2>&1)"; done < /opt/python/versions; true')
+
+
+def _setup_script(ecosystem: str, venv_interpreter: str | None = None) -> str:
+    """The project as a git repository, and the runtimes the image carries listed. With
+    `venv_interpreter`, a PyPI or skill project's venv made with it too (the previous release's
+    listing, whose CPython is already chosen); otherwise the venv is the `venv` step's."""
+    venv = (f" && {venv_interpreter} -m venv {PROJECT}/.venv"
+            if venv_interpreter and ecosystem in ("pypi", "git") else "")
     # every Node.js major the image carries (sandbox/Dockerfile.quarantine), for the engines.node choice
     majors = ('for d in /opt/node/*/; do [ -x "$d/bin/node" ] && echo "node-major $(basename "$d") '
               '$("$d/bin/node" --version) $(PATH="$d/bin:$PATH" npm --version)"; done; true')
     return (f"cd {PROJECT} && git init -q && git add -A && git -c commit.gpgsign=false commit -qm 'initial import'"
             f"{venv} && echo \"node $(node --version)\" && echo \"npm $(npm --version)\" && python3 --version"
-            f" && {{ {majors}; }}")
+            f" && {{ {majors}; }} && {{ {_PYTHON_LIST}; }}")
+
+
+def _venv_interpreter(python: "PythonChoice | None") -> str:
+    """The CPython that makes the project's venv: the chosen minor's, else the image's python3."""
+    return f"/usr/local/bin/python{python.minor}" if python is not None else "python3"
+
+
+def _venv_script(python: "PythonChoice | None") -> str:
+    """The `venv` step (untraced, before any package code): the project's venv, with system
+    site-packages left out, made by the chosen CPython, which then says its version."""
+    return f"{_venv_interpreter(python)} -m venv {PROJECT}/.venv && {PROJECT}/.venv/bin/python -V"
 
 
 def _fill_phase(phase: Phase, ecosystem: str, home: Path, name: str, version: str, kind: str = "package",
-                mcp_command: str | None = None, mcp_args: list[str] | None = None) -> bool:
+                mcp_command: str | None = None, mcp_args: list[str] | None = None, site: str = SITE_PACKAGES) -> bool:
     """Phases that depend on what was installed get their argv here; False when there is nothing."""
     if phase.argv:
         return True
     if phase.name in MCP_PHASES:
-        command = mcp_server_command(home, ecosystem, name, version, mcp_command, mcp_args)
+        command = mcp_server_command(home, ecosystem, name, version, mcp_command, mcp_args, site)
         phase.argv = command or []
         return command is not None
     if ecosystem == "npm" and phase.name == "bins":
@@ -2009,7 +2154,7 @@ def _fill_phase(phase: Phase, ecosystem: str, home: Path, name: str, version: st
         phase.argv = _bins_argv([f"{PROJECT}/node_modules/.bin/{b}" for b in bins]) if bins else []
         return bool(bins)
     if ecosystem == "pypi":
-        dist = pypi_dist_info(home, name, version)
+        dist = pypi_dist_info(home, name, version, site)
         if dist is None:
             return False
         if phase.name == "bins":
@@ -2025,7 +2170,7 @@ def _fill_phase(phase: Phase, ecosystem: str, home: Path, name: str, version: st
 
 
 def _installed(kind: str, ecosystem: str, home: Path, name: str, version: str, static=None,
-               snap: dict[str, str] | None = None) -> bool:
+               snap: dict[str, str] | None = None, site: str = SITE_PACKAGES) -> bool:
     if kind == "ide_extension":
         data = safe_read(home, f".vscode/extensions/{static.extra['install_dir']}/package.json", 1024 * 1024)
         try:
@@ -2041,7 +2186,7 @@ def _installed(kind: str, ecosystem: str, home: Path, name: str, version: str, s
             return bool(data) and json.loads(data).get("version") == version
         except (ValueError, AttributeError):
             return False
-    return pypi_dist_info(home, name, version) is not None
+    return pypi_dist_info(home, name, version, site) is not None
 
 
 def predicates_for(kind: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
@@ -2125,7 +2270,8 @@ def _artifacts(static, gateway: list[dict], ecosystem: str, name: str, version: 
 def _limitations(seconds: int, static, phases: list[PhaseResult], notes: list[str], previous: str | None,
                  installed: bool, platform: str = PLATFORM, kind: str = "package", mcp: dict | None = None,
                  reports: list[dict] | None = None, script_exits: list[tuple[str, int]] | None = None,
-                 node: "NodeChoice | None" = None, added: list[dict[str, str]] | None = None) -> list[str]:
+                 node: "NodeChoice | None" = None, added: list[dict[str, str]] | None = None,
+                 python: "PythonChoice | None" = None) -> list[str]:
     general = [text.format(platform=platform) for text in ALWAYS_LIMITATIONS
                if not (kind == "ide_extension" and text.startswith("Dependencies"))
                and not (kind == "agent_skill" and (text.startswith("The clock shift")
@@ -2158,6 +2304,14 @@ def _limitations(seconds: int, static, phases: list[PhaseResult], notes: list[st
                    f"{'' if node.unreadable else ' the image' + chr(39) + 's Node.js majors (' + ', '.join(node.installed) + ')'}; "
                    f"the release ran on Node.js {node.version}, the current LTS, as an install on such a machine would "
                    "(npm only warns about engines); code that needs another runtime may have behaved differently.")
+    python_line = _python_limitation(python, kind) if python is not None else None
+    if python_line:
+        out.append(python_line)
+    ran_on = python.minor if python is not None else None
+    read_for = (static.extra.get("python") or {}).get("minor") if isinstance(static.extra.get("python"), dict) else None
+    if ran_on and read_for and ran_on != read_for and kind in ("package", "mcp_server"):
+        out.append(f"The static checks read the files pip installs on CPython {esc(read_for, 8)}; the release ran on "
+                   f"CPython {ran_on}, so a wheel for it was not inspected.")
     commit = static.extra.get("commit") if kind == "agent_skill" else None
     if commit and commit.get("left_out_total"):
         out.append(f"The host's archive leaves out {commit['left_out_total']} files of commit {commit['commit'][:12]} "

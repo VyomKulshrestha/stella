@@ -374,6 +374,63 @@ def resolve_imports(modules: list[str], pypi, declared: set[str]) -> tuple[list[
     return resolved, unresolved
 
 
+MAX_PYTHON_DECLARATIONS = 8
+MAX_TOML = 64 * 1024
+
+
+def _toml(text: str) -> dict:
+    import tomllib
+
+    try:
+        doc = tomllib.loads(text)
+    except (ValueError, RecursionError, MemoryError):
+        return {}
+    return doc if isinstance(doc, dict) else {}
+
+
+def inline_requires_python(data: bytes) -> str | None:
+    """`requires-python` from a script's inline metadata (PEP 723, what `uv run` reads): the comment
+    block between `# /// script` and the last `# ///` of the comment lines after it, read line by line."""
+    lines = data[:MAX_TOML * 4].decode("utf-8", "replace").splitlines()
+    start = next((i for i, line in enumerate(lines) if line.rstrip() == "# /// script"), None)
+    if start is None:
+        return None
+    block: list[str] = []
+    for line in lines[start + 1:]:
+        if line != "#" and not line.startswith("# "):
+            break
+        block.append(line)
+    closing = max((i for i, line in enumerate(block) if line.rstrip() == "# ///"), default=None)
+    if closing is None:
+        return None
+    text = "\n".join(line[2:] for line in block[:closing])
+    value = _toml(text[:MAX_TOML]).get("requires-python")
+    return value.strip() if isinstance(value, str) and value.strip() else None
+
+
+def declared_python(files: dict[str, tuple[bytes, int]], lay: dict[str, Any]) -> tuple[str | None, list[str]]:
+    """The CPython the skill declares it needs, and where: `[project] requires-python` of a
+    pyproject.toml in its scope, and the inline metadata of each declared Python script. One venv runs
+    all of them, so every one must hold: they are joined into one specifier set."""
+    specs: list[str] = []
+    where: list[str] = []
+    for path in sorted(p for p in files if posixpath.basename(p) == "pyproject.toml" and _in_scope(p, lay["skills"])):
+        project = _toml(files[path][0][:MAX_TOML].decode("utf-8", "replace")).get("project")
+        value = project.get("requires-python") if isinstance(project, dict) else None
+        if isinstance(value, str) and value.strip():
+            specs.append(value.strip())
+            where.append(path)
+    for script in lay["scripts"]:
+        if script["interp"] == "python":
+            value = inline_requires_python(files[script["path"]][0])
+            if value:
+                specs.append(value)
+                where.append(script["path"])
+    if not specs:
+        return None, []
+    return ",".join(specs[:MAX_PYTHON_DECLARATIONS]), where[:MAX_PYTHON_DECLARATIONS]
+
+
 def _requirement_names(files: dict[str, tuple[bytes, int]], requirements: list[str]) -> set[str]:
     names: set[str] = set()
     for path in requirements:
@@ -501,6 +558,7 @@ def check(name: str, version: str, previous: str | None, src=None,
                     result.notes.append(f"the previous archive could not be read ({esc(exc)})")
     found, lay = findings(files, prev_files, previous)
     result.findings += found
+    python_spec, python_where = declared_python(files, lay)
     modules = undeclared_imports(files, lay)
     added, unresolved = (resolve_imports(modules, pypi or ps.HttpSource(), _requirement_names(files, lay["requirements"]))
                          if modules else ([], []))
@@ -520,6 +578,8 @@ def check(name: str, version: str, previous: str | None, src=None,
         "hooks": sorted(esc(h, 60) for h in lay["hooks"]), "mcp_servers": [esc(s, 60) for s in lay["mcp_servers"]],
         "files": len(files),
         "undeclared": added, "unresolved_imports": [esc(m, 60) for m in unresolved],
+        # the CPython its venv is made with (detonate.choose_python)
+        "python": {"requires_python": python_spec, "declared_in": python_where},
         "commit": {"commit": version, "tree": verification.tree, "archive_tree": verification.archive_tree,
                    "exact": verification.matches, "left_out": [esc(p, 120) for p in left_out][:50],
                    "left_out_total": len(left_out)},

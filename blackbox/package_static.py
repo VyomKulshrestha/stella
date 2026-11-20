@@ -37,6 +37,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from blackbox import python_versions
 from blackbox.predicates import esc
 
 REGISTRY_HOSTS = ("registry.npmjs.org", "pypi.org", "files.pythonhosted.org")
@@ -548,24 +549,102 @@ def _npm_publisher_findings(cur: dict, prev: dict, previous: str | None) -> list
 _WHEEL = re.compile(r"(?P<dist>[^-]+)-(?P<ver>[^-]+)(?:-(?P<build>\d[^-]*))?-(?P<py>[^-]+)-(?P<abi>[^-]+)-(?P<plat>[^-]+)\.whl")
 
 
-def wheel_fits_sandbox(filename: str) -> bool:
-    """Would pip in the sandbox (CPython 3.12, glibc, x86_64) install this wheel?"""
+def _small_number(text: str) -> int | None:
+    return int(text) if text.isascii() and text.isdigit() and len(text) <= 3 else None
+
+
+def wheel_fits_sandbox(filename: str, minor: str = python_versions.DEFAULT_MINOR) -> bool:
+    """Would pip in the sandbox (CPython `minor`, glibc, x86_64) install this wheel? The Python tags
+    pip accepts there: py3, py3N and cp3N-abi3 for N up to the minor, and cp3<minor> with its own ABI
+    (not the free-threaded one) or none."""
     m = _WHEEL.fullmatch(filename)
-    if not m:
+    major, _, mine = minor.partition(".")
+    own = _small_number(mine)
+    if not m or major != "3" or own is None:
         return False
     pys, abis, plats = m["py"].split("."), m["abi"].split("."), m["plat"].split(".")
-    py_ok = any(p in ("py3", "py312", "cp312") or (p.startswith("cp3") and "abi3" in abis and p[3:].isdigit()
-                                                   and int(p[3:]) <= 12) for p in pys)
+
+    def py_ok(tag: str) -> bool:
+        if tag == "py3":
+            return True
+        n = _small_number(tag[3:]) if tag.startswith(("py3", "cp3")) else None
+        if n is None or n > own:
+            return False
+        if tag.startswith("py3"):
+            return True
+        return "abi3" in abis or (n == own and any(a in (f"cp3{own}", "none") for a in abis))
+
     plat_ok = any(p == "any" or (p.endswith("x86_64") and ("manylinux" in p or p.startswith("linux"))) for p in plats)
-    return py_ok and plat_ok
+    return plat_ok and any(py_ok(p) for p in pys)
 
 
-def _choose_pypi_files(files: list[dict]) -> list[dict]:
-    """The sdist and the wheel pip would most likely install in the sandbox."""
+def _choose_pypi_files(files: list[dict], minor: str = python_versions.DEFAULT_MINOR) -> list[dict]:
+    """The sdist and the wheel pip would most likely install in the sandbox on CPython `minor`."""
     sdists = [f for f in files if f.get("packagetype") == "sdist"]
-    wheels = [f for f in files if f.get("packagetype") == "bdist_wheel" and wheel_fits_sandbox(str(f.get("filename")))]
+    wheels = [f for f in files if f.get("packagetype") == "bdist_wheel"
+              and wheel_fits_sandbox(str(f.get("filename")), minor)]
     wheels.sort(key=lambda f: (0 if "none-any" in str(f.get("filename")) else 1, str(f.get("filename"))))
     return sdists[:1] + wheels[:1]
+
+
+MAX_WHEEL_NAMES = 1000
+
+
+def wheel_names(release: dict | None) -> list[str]:
+    """The release's wheel filenames (which CPython minors it ships wheels for)."""
+    files = release.get("urls") if isinstance(release, dict) else None
+    return [f["filename"] for f in files or [] if isinstance(f, dict) and f.get("packagetype") == "bdist_wheel"
+            and isinstance(f.get("filename"), str)][:MAX_WHEEL_NAMES]
+
+
+def wheel_minors(wheels: list[str], minors) -> set[str]:
+    """The minors among `minors` that one of the wheels fits."""
+    return {m for m in minors if any(wheel_fits_sandbox(w, m) for w in wheels)}
+
+
+def requires_python(release: dict) -> tuple[str | None, str | None, str | None]:
+    """(the release's Requires-Python as PyPI's JSON gives it, where it was read, a note). Each file
+    carries its own (pip reads it from the index to pick a file); when they agree, that value; when they
+    differ, the release's own (its first upload's). Cut one past the specifier bound, so a longer one
+    reads as too long rather than as a shorter one."""
+    cut = python_versions.MAX_SPECIFIER + 1
+    files = [f for f in (release.get("urls") or []) if isinstance(f, dict)]
+    values = sorted({f["requires_python"].strip()[:cut] for f in files
+                     if isinstance(f.get("requires_python"), str) and f["requires_python"].strip()})
+    info = release.get("info") if isinstance(release.get("info"), dict) else {}
+    own = info.get("requires_python") if isinstance(info.get("requires_python"), str) else None
+    own = own.strip()[:cut] if own and own.strip() else None
+    if len(values) == 1:
+        return values[0], "pypi_files", None
+    if len(values) > 1:
+        chosen = own or values[0]
+        return chosen, "pypi_release", (f"the release's files declare {len(values)} different requires-python values; "
+                                        f"{python_versions.spec_words(chosen)} was used")
+    return (own, "pypi_release", None) if own else (None, None, None)
+
+
+def metadata_requires_python(files: dict[str, bytes]) -> str | None:
+    """Requires-Python from the core metadata the release's files carry (an sdist's PKG-INFO, a
+    wheel's .dist-info/METADATA), for a release whose PyPI JSON has none: the headers only, which end
+    at the first empty line, read line by line."""
+    sources = [files["PKG-INFO"]] if "PKG-INFO" in files else []
+    sources += [data for path, data in sorted(files.items())
+                if path.count("/") == 1 and path.endswith("/METADATA") and path.split("/")[0].endswith(".dist-info")]
+    for data in sources:
+        for line in data[:65536].decode("utf-8", "replace").splitlines():
+            if not line.strip():
+                break
+            key, sep, value = line.partition(":")
+            if sep and key.strip().lower() == "requires-python" and value.strip():
+                return value.strip()[:python_versions.MAX_SPECIFIER + 1]
+    return None
+
+
+def python_for(spec: str | None, wheels: list[str], pythons: dict[str, str] | None = None) -> str:
+    """The minor the static checks read the release's files for: the one a detonation picks on an
+    image with `pythons` (blackbox/python_versions.py)."""
+    pythons = pythons or python_versions.IMAGE_PYTHON
+    return python_versions.choose(spec, pythons, wheel_minors(wheels, pythons)).minor
 
 
 def _pypi_release(source, name: str, version: str, missing: list[bool] | None = None) -> dict | None:
@@ -579,9 +658,10 @@ def _pypi_release(source, name: str, version: str, missing: list[bool] | None = 
 
 
 def _pypi_files(source, release: dict, result: StaticResult, subject: bool,
-                job_artifacts: list[dict] | None = None) -> tuple[dict[str, bytes], list[dict]]:
+                job_artifacts: list[dict] | None = None, minor: str = python_versions.DEFAULT_MINOR,
+                cache: dict[str, bytes] | None = None) -> tuple[dict[str, bytes], list[dict]]:
     files = [f for f in (release.get("urls") or []) if isinstance(f, dict)]
-    chosen = _choose_pypi_files(files)
+    chosen = _choose_pypi_files(files, minor)
     if subject:
         result.other_files = len(files) - len(chosen)
     merged: dict[str, bytes] = {}
@@ -595,10 +675,12 @@ def _pypi_files(source, release: dict, result: StaticResult, subject: bool,
             result.notes.append(f"{esc(filename)} of {label} is too large to inspect")
             continue
         try:
-            data = source.bytes(url)
+            data = cache[url] if cache is not None and url in cache else source.bytes(url)
         except StaticError as exc:
             result.notes.append(f"{esc(filename)} of {label} could not be fetched ({esc(exc)})")
             continue
+        if cache is not None:
+            cache[url] = data
         digest = hashlib.sha256(data).hexdigest()
         if subject:
             art = {"filename": filename, "url": url, "sha256": digest}
@@ -647,7 +729,10 @@ def _declared_contacts(release: dict) -> set[str]:
 
 
 def check_pypi(source, name: str, version: str, previous: str | None,
-               job_artifacts: list[dict] | None = None) -> StaticResult:
+               job_artifacts: list[dict] | None = None, pythons: dict[str, str] | None = None) -> StaticResult:
+    """The release's files and metadata, read as data. Which wheel is read depends on the CPython the
+    release will run on, chosen from its Requires-Python (`extra["python"]`; the detonation chooses
+    again among the minors the image lists)."""
     result = StaticResult("pypi", name, version, previous)
     missing: list[bool] = []
     cur = _pypi_release(source, name, version, missing)
@@ -662,16 +747,39 @@ def check_pypi(source, name: str, version: str, previous: str | None,
         if prev is None:
             result.notes.append(f"previous version {esc(previous)} is not in PyPI's metadata; "
                                 "change-based static checks not run")
-    cur_files, cur_chosen = _pypi_files(source, cur, result, subject=True, job_artifacts=job_artifacts)
-    prev_files, prev_chosen = _pypi_files(source, prev, result, subject=False) if prev else ({}, [])
+    spec, spec_from, spec_note = requires_python(cur)
+    wheels = wheel_names(cur)
+    minor = python_for(spec, wheels, pythons)
+    cache: dict[str, bytes] = {}
+    mark = (len(result.artifacts), len(result.notes), result.mismatch, result.other_files)
+    cur_files, cur_chosen = _pypi_files(source, cur, result, True, job_artifacts, minor, cache)
+    if spec is None:
+        declared = metadata_requires_python(cur_files)
+        if declared:
+            spec, spec_from = declared, "metadata"
+            again = python_for(spec, wheels, pythons)
+            files = [f for f in cur.get("urls") or [] if isinstance(f, dict)]
+            if [f.get("filename") for f in _choose_pypi_files(files, again)] != [f.get("filename") for f in cur_chosen]:
+                # pip would install another wheel on that minor: read that one instead
+                del result.artifacts[mark[0]:], result.notes[mark[1]:]
+                result.mismatch, result.other_files = mark[2], mark[3]
+                cur_files, cur_chosen = _pypi_files(source, cur, result, True, job_artifacts, again, cache)
+            minor = again
+    if spec_note:
+        result.notes.append(spec_note)
+    result.extra["python"] = {"requires_python": spec, "from": spec_from, "minor": minor, "wheels": wheels}
+    prev_files, prev_chosen = (_pypi_files(source, prev, result, False, minor=minor, cache=cache)
+                               if prev else ({}, []))
     if not cur_chosen:
-        result.notes.append("no sdist and no wheel for CPython 3.12 on linux/x86_64 in this release")
+        result.notes.append(f"no sdist and no wheel for CPython {minor} on linux/x86_64 in this release")
     if result.other_files:
         result.notes.append(f"{result.other_files} other file(s) of this release (other platforms or Python "
                             "versions) were neither inspected nor run")
     if prev is not None:
-        cur_wheel = any(wheel_fits_sandbox(str(f.get("filename"))) for f in cur.get("urls") or [] if isinstance(f, dict))
-        prev_wheel = any(wheel_fits_sandbox(str(f.get("filename"))) for f in prev.get("urls") or [] if isinstance(f, dict))
+        cur_wheel = any(wheel_fits_sandbox(str(f.get("filename")), minor)
+                        for f in cur.get("urls") or [] if isinstance(f, dict))
+        prev_wheel = any(wheel_fits_sandbox(str(f.get("filename")), minor)
+                         for f in prev.get("urls") or [] if isinstance(f, dict))
         if prev_wheel and not cur_wheel:
             result.findings.append({"check": "build_step_added",
                                     "detail": f"{esc(previous)} shipped an installable wheel; {esc(version)} must be "

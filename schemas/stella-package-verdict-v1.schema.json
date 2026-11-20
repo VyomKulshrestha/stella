@@ -113,7 +113,7 @@
         "runtime": {
           "type": "object",
           "additionalProperties": false,
-          "description": "The runtime versions the release ran on, when a sandbox ran: node is the Node.js major chosen from the release's engines.node (or the current LTS), python the CPython of the venv.",
+          "description": "The runtime versions the release ran on, when a sandbox ran: node is the Node.js major chosen from the release's engines.node (or the current LTS), python the CPython the release ran on: for PyPI releases and agent skills the venv's, the newest installed minor the requires-python admits (or 3.12, the default).",
           "properties": {
             "node": { "type": "string", "minLength": 1 },
             "python": { "type": "string", "minLength": 1 }

@@ -115,7 +115,7 @@ def test_a_detonation_installs_and_reports_them(tmp_path, monkeypatch):
     assert any(line.startswith("The scripts import modules no known distribution provides, so nothing was installed "
                                "for them: nosuchthing") for line in lines)
     assert "Distributions resolved for undeclared imports could not be installed: pypdf." in lines
-    assert "pip install --no-input pillow pypdf" in boxes[0].ran[1].argv[2]
+    assert "pip install --no-input pillow pypdf" in next(p for p in boxes[0].ran if p.name == "install").argv[2]
 
 
 def test_added_dependencies_in_the_contract():
