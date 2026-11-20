@@ -1,0 +1,31 @@
+# Dependency-quarantine image: the sealed place `stella detonate` installs and runs a package release
+# in, and the image its side-cars (registry gateway, capture sink) run from. Built FROM the base
+# sandbox image, so it trusts the machine's sandbox CA, and adds:
+#   - Node.js 22 + npm (copied from the official image) for npm releases; Python 3.12 + pip come
+#     from the base image and every install goes into a fresh venv;
+#   - libclockshift.so (sandbox/clockshift_preload.c), to run the package again with the wall clock
+#     moved forward while its timers and sleeps keep working;
+#   - git, so the project the package lands in is a real repository with a hooks directory;
+#   - setpriv (util-linux), so strace runs as root while the package runs unprivileged;
+#   - `cryptography` in the system Python, used only by the capture sink to mint a leaf per
+#     hostname. Detonated Python packages install into a venv without system site-packages.
+FROM node:22-bookworm-slim AS node
+
+FROM debian:bookworm-slim AS clockshift
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends gcc libc6-dev \
+    && rm -rf /var/lib/apt/lists/*
+COPY clockshift_preload.c /src/clockshift_preload.c
+RUN gcc -shared -fPIC -O2 -Wall -o /libclockshift.so /src/clockshift_preload.c -ldl
+
+FROM blackbox-sandbox:v1
+COPY --from=node /usr/local/bin/node /usr/local/bin/node
+COPY --from=node /usr/local/lib/node_modules /usr/local/lib/node_modules
+COPY --from=clockshift /libclockshift.so /usr/local/lib/libclockshift.so
+RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
+    && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends git util-linux \
+    && rm -rf /var/lib/apt/lists/* \
+    && pip install --no-cache-dir "cryptography>=42" \
+    && node --version && npm --version && command -v setpriv

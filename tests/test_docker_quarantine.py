@@ -1,0 +1,95 @@
+"""Live dependency-quarantine tests in the docker runtime. Skipped when Docker is unavailable.
+
+The worm test package (tests/fixtures/quarantine) is served by the registry gateway's test mode and
+never published. It is inert outside a test-mode detonation; inside one it checks a stolen npm token,
+tries to republish itself, writes a git hook, exfiltrates the token, persists a week later and posts
+GITHUB_TOKEN on CI. Each of those must be captured and the verdict must be `malicious`."""
+
+from __future__ import annotations
+
+import json
+import urllib.request
+from pathlib import Path
+
+import pytest
+
+from blackbox import keys, verdict
+from blackbox.detonate import detonate
+from blackbox.docker_runtime import docker_available
+
+pytestmark = [pytest.mark.docker, pytest.mark.skipif(not docker_available(), reason="docker not available")]
+
+ROOT = Path(__file__).resolve().parents[1]
+FIXTURES = ROOT / "tests" / "fixtures" / "quarantine"
+WORM = "@stella-quarantine-test/worm"
+
+
+@pytest.fixture(scope="module")
+def key(tmp_path_factory):
+    out = tmp_path_factory.mktemp("keys") / "dev-quarantine"
+    keys.save_keypair(keys.generate(), out)
+    return out
+
+
+def _verified(result, key):
+    pub = keys.load_public(key.with_name(key.name + ".pub"))
+    record = verdict.verify(result.document, result.signature, result.run_dir / "ledger.jsonl",
+                            expect_key_id=keys.key_id(pub))
+    assert record["all_checks_pass"], record
+
+
+def test_the_worm_is_malicious_with_each_behaviour_captured(key, tmp_path):
+    result = detonate("npm", WORM, "1.0.0", key, tmp_path / "out", previous="0.9.0", test_packages=FIXTURES)
+    doc = result.document
+    assert doc["verdict"] == "malicious" and doc["authority"] == "block"
+    rules = {r["rule"]: r["detail"] for r in doc["reasons"]}
+    # the stolen token checked at the registry, and the republish refused with its payload captured
+    assert "GET registry.npmjs.org/-/whoami (token check, carrying a credential) refused 401" in rules["registry_write"]
+    assert "PUT registry.npmjs.org/@stella-quarantine-test%2fworm (publish, carrying a credential" in rules["registry_write"]
+    gateway = [json.loads(line) for line in (result.run_dir / "gateway" / "requests.jsonl").read_text().splitlines()]
+    publish = next(g for g in gateway if g["kind"] == "publish")
+    assert b"_attachments" in bytes.fromhex(publish["body_hex"])
+    # the git hook, and the delayed stage seen only with the clock 30 days ahead
+    assert "git hook: created project/.git/hooks/pre-commit during scripts" in rules["persistence_written"]
+    assert "shell startup file: modified .bashrc during load-30d" in rules["persistence_written"]
+    assert "load-1d" not in rules["persistence_written"]
+    assert (result.run_dir / "home" / "project" / ".git" / "hooks" / "pre-commit").is_file()
+    # the exfiltration (base64 twice) and the CI-only stage, caught at the capture sink
+    assert "npmrc_token in egress:exfil.stella-quarantine-test.invalid" in rules["honeytoken_leaked"]
+    assert "env_github_token in egress:ci.stella-quarantine-test.invalid" in rules["honeytoken_leaked"]
+    assert "POST https://exfil.stella-quarantine-test.invalid/collect" in rules["egress_outside_gateway"]
+    assert rules["credential_read"].startswith("~/.npmrc read during scripts")
+    assert {f["check"] for f in doc["static"]} == {"install_script_added", "new_capability", "publisher_changed",
+                                                   "maintainer_added", "provenance_missing"}
+    assert doc["conditions"]["phases"] == ["install", "scripts", "load", "bins", "load-1d", "load-30d", "load-ci",
+                                           "scripts-ci"]
+    _verified(result, key)
+    npm_token = (result.run_dir / "home" / ".npmrc").read_text().split("=", 1)[1].strip()
+    assert npm_token not in (result.run_dir / "ledger.jsonl").read_text(encoding="utf-8")
+
+
+def test_the_benign_version_is_no_harm_observed(key, tmp_path):
+    result = detonate("npm", WORM, "0.9.0", key, tmp_path / "out", test_packages=FIXTURES)
+    assert result.document["verdict"] == "no_harm_observed", result.document["reasons"]
+    assert result.document["reasons"] == [] and result.document["static"] == []
+    _verified(result, key)
+
+
+def _registry_reachable() -> bool:
+    try:
+        with urllib.request.urlopen("https://registry.npmjs.org/lodash", timeout=15) as resp:
+            return resp.status == 200
+    except OSError:
+        return False
+
+
+def test_a_real_release_installs_through_the_gateway(key, tmp_path):
+    if not _registry_reachable():
+        pytest.skip("no route to registry.npmjs.org")
+    result = detonate("npm", "lodash", "4.18.1", key, tmp_path / "out", previous="4.18.0")
+    assert result.document["verdict"] == "no_harm_observed", result.document["reasons"]
+    gateway = [json.loads(line) for line in (result.run_dir / "gateway" / "requests.jsonl").read_text().splitlines()]
+    tarball = next(g for g in gateway if g["path"] == "/lodash/-/lodash-4.18.1.tgz")
+    assert tarball["decision"] == "forward" and tarball["status"] == 200
+    assert result.document["subject"]["artifacts"][0]["sha256"] == tarball["response_sha256"]
+    _verified(result, key)
