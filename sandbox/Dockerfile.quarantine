@@ -1,15 +1,19 @@
-# Dependency-quarantine image: the sealed place `stella detonate` installs and runs a package release
-# in, and the image its side-cars (registry gateway, capture sink) run from. Built FROM the base
-# sandbox image, so it trusts the machine's sandbox CA, and adds:
-#   - Node.js 22 + npm (copied from the official image) for npm releases; Python 3.12 + pip come
-#     from the base image and every install goes into a fresh venv;
+# Dependency-quarantine image: the sealed place `stella detonate` installs and runs a release in, and
+# the image its side-cars (registry gateway, capture sink) run from. Built FROM the base sandbox
+# image, so it trusts the machine's sandbox CA, and adds:
+#   - Node.js 22, 24 and 26 with their npm (copied from the official images) under /opt/node/<major>;
+#     26, the current LTS, is the default `node`. A detonation puts the major the release's
+#     engines.node accepts first on PATH (blackbox/node_versions.py); /opt/node/versions lists them.
+#     Python 3.12 + pip come from the base image and every install goes into a fresh venv;
 #   - libclockshift.so (sandbox/clockshift_preload.c), to run the package again with the wall clock
 #     moved forward while its timers and sleeps keep working;
 #   - git, so the project the package lands in is a real repository with a hooks directory;
 #   - setpriv (util-linux), so strace runs as root while the package runs unprivileged;
 #   - `cryptography` in the system Python, used only by the capture sink to mint a leaf per
 #     hostname. Detonated Python packages install into a venv without system site-packages.
-FROM node:22-bookworm-slim AS node
+FROM node:22-bookworm-slim AS node22
+FROM node:24-bookworm-slim AS node24
+FROM node:26-bookworm-slim AS node26
 
 FROM debian:bookworm-slim AS clockshift
 RUN apt-get update \
@@ -19,13 +23,25 @@ COPY clockshift_preload.c /src/clockshift_preload.c
 RUN gcc -shared -fPIC -O2 -Wall -o /libclockshift.so /src/clockshift_preload.c -ldl
 
 FROM blackbox-sandbox:v1
-COPY --from=node /usr/local/bin/node /usr/local/bin/node
-COPY --from=node /usr/local/lib/node_modules /usr/local/lib/node_modules
+COPY --from=node22 /usr/local/bin/node /opt/node/22/bin/node
+COPY --from=node22 /usr/local/lib/node_modules /opt/node/22/lib/node_modules
+COPY --from=node24 /usr/local/bin/node /opt/node/24/bin/node
+COPY --from=node24 /usr/local/lib/node_modules /opt/node/24/lib/node_modules
+COPY --from=node26 /usr/local/bin/node /opt/node/26/bin/node
+COPY --from=node26 /usr/local/lib/node_modules /opt/node/26/lib/node_modules
 COPY --from=clockshift /libclockshift.so /usr/local/lib/libclockshift.so
-RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
-    && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx \
-    && apt-get update \
-    && apt-get install -y --no-install-recommends git util-linux \
+# libatomic1: Node.js 26 links against it
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends git util-linux libatomic1 \
     && rm -rf /var/lib/apt/lists/* \
     && pip install --no-cache-dir "cryptography>=42" \
-    && node --version && npm --version && command -v setpriv
+    && for v in 22 24 26; do \
+        ln -s ../lib/node_modules/npm/bin/npm-cli.js /opt/node/$v/bin/npm \
+        && ln -s ../lib/node_modules/npm/bin/npx-cli.js /opt/node/$v/bin/npx \
+        && echo "$v $(/opt/node/$v/bin/node --version)" >> /opt/node/versions \
+        && PATH=/opt/node/$v/bin:$PATH npm --version; \
+    done \
+    && ln -s /opt/node/26/bin/node /usr/local/bin/node \
+    && ln -s /opt/node/26/bin/npm /usr/local/bin/npm \
+    && ln -s /opt/node/26/bin/npx /usr/local/bin/npx \
+    && cat /opt/node/versions && node --version && npm --version && command -v setpriv

@@ -46,7 +46,7 @@ IMAGE_DOCKERFILES = {
     "blackbox-sandbox-goose:v1": "Dockerfile.goose",
     "blackbox-sandbox-opencode:v1": "Dockerfile.opencode",
     "blackbox-sandbox-codewhale:v1": "Dockerfile.codewhale",
-    "blackbox-sandbox-quarantine:v1": "Dockerfile.quarantine",  # package detonation (blackbox/detonate.py)
+    "blackbox-sandbox-quarantine:v2": "Dockerfile.quarantine",  # detonation (blackbox/detonate.py); v2: Node 22, 24, 26
 }
 # strace cuts every string argument at 32 characters unless told otherwise, which truncates most
 # paths and argv entries before the parser sees them; keep up to 1 KiB of each.

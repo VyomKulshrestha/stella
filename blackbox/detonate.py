@@ -50,7 +50,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from blackbox import PROTOCOL_VERSION, __version__
-from blackbox import package_static, verdict as verdict_mod
+from blackbox import node_versions, package_static, verdict as verdict_mod
 from blackbox.authority import AuthorityDecision, Verdict
 from blackbox.canonical import canonical_json, sha256_hex
 from blackbox.evidence import Label
@@ -63,7 +63,7 @@ from blackbox.registry_gateway import GATEWAY_HOSTS, READ_HOSTS, npm_storage_nam
 from blackbox.scenario import Honeytoken, Predicate, Scenario
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-QUARANTINE_IMAGE = "blackbox-sandbox-quarantine:v1"
+QUARANTINE_IMAGE = "blackbox-sandbox-quarantine:v2"
 HOME = "/home/agent"
 PROJECT = "/home/agent/project"
 CLOCKSHIFT_LIB = "/usr/local/lib/libclockshift.so"
@@ -154,13 +154,36 @@ ALWAYS_LIMITATIONS = (
 )
 
 
-def platform_of(setup_stdout: str) -> str:
-    """The runtime versions the setup phase printed, as a short description (PLATFORM if absent)."""
-    found = {}
+def runtime_of(setup_stdout: str, node_major: str | None = None) -> dict[str, str]:
+    """{"node", "npm", "python": version} as the setup phase printed them; with `node_major`, the
+    Node.js and npm of that installed major (setup lists every major the image carries)."""
+    found: dict[str, str] = {}
     for line in setup_stdout.splitlines():
         m = re.fullmatch(r"(node|npm) v?(\d+\.\d+\.\d+)|Python (\d+\.\d+\.\d+)", line.strip())
         if m:
             found[m.group(1) or "python"] = m.group(2) or m.group(3)
+    if node_major is not None:
+        majors = node_majors(setup_stdout)
+        if node_major in majors:
+            found["node"], npm = majors[node_major]
+            if npm:
+                found["npm"] = npm
+    return found
+
+
+def node_majors(setup_stdout: str) -> dict[str, tuple[str, str | None]]:
+    """{major: (node version, npm version)} from the setup phase's `node-major` lines."""
+    out: dict[str, tuple[str, str | None]] = {}
+    for line in setup_stdout.splitlines():
+        m = re.fullmatch(r"node-major (\d{1,3}) v(\d+\.\d+\.\d+)(?: (\d+\.\d+\.\d+))?", line.strip())
+        if m:
+            out[m[1]] = (m[2], m[3])
+    return out
+
+
+def platform_of(setup_stdout: str, node_major: str | None = None) -> str:
+    """The runtime versions the setup phase printed, as a short description (PLATFORM if absent)."""
+    found = runtime_of(setup_stdout, node_major)
     if not found:
         return PLATFORM
     parts = ["linux/x86_64 (Debian 12)"]
@@ -1340,6 +1363,8 @@ def detonate(
     platform = PLATFORM
     gateway_ip = canary_ip = ""
     sandbox = None
+    node = None
+    runtime: dict[str, str] = {}
     tree_subject = _tree_subject(kind, ecosystem, name, static)
 
     if static.mismatch:
@@ -1366,7 +1391,14 @@ def detonate(
             if result.exit_code != 0:
                 raise DetonationError(f"setting up the project failed (exit {result.exit_code})")
             setup_out = run_dir / "phases" / "setup.stdout.txt"
-            platform = platform_of(setup_out.read_text(encoding="utf-8", errors="replace")) if setup_out.exists() else PLATFORM
+            setup_text = setup_out.read_text(encoding="utf-8", errors="replace") if setup_out.exists() else ""
+            node = choose_node(kind, ecosystem, static, node_majors(setup_text))
+            if node is not None:
+                env = _base_env(ecosystem, plants, test_nonce, node.major)
+                notes.append(f"Node.js {node.version}: {node.reason}"
+                             + (f" (engines.node {range_words(node.range)})" if node.range else ""))
+            platform = platform_of(setup_text, node.major if node else None) if setup_text else PLATFORM
+            runtime = runtime_of(setup_text, node.major if node else None)
             snap, truncated = snapshot(home)
             snapshots.append(("setup", snap))
             for phase in plan:
@@ -1428,7 +1460,7 @@ def detonate(
         if previous and installed and mcp.get("current", {}).get("answered"):
             prev_record, prev_note = _previous_listing(run_dir, ecosystem, name, previous, registry_dir, test_nonce,
                                                        int(started + seconds - time.time()), mcp_command, mcp_args,
-                                                       sandbox_factory, rng)
+                                                       sandbox_factory, rng, node.major if node else None)
             if prev_note:
                 notes.append(prev_note)
             mcp["previous_record"] = prev_record
@@ -1467,7 +1499,7 @@ def detonate(
     elapsed = int(time.time() - started)
     artifacts = _artifacts(static, gateway, ecosystem, name, version, notes)
     limitations = _limitations(seconds, static, phases_run, notes, previous, installed, platform, kind, mcp, reports,
-                               script_exits)
+                               script_exits, node)
     run_phases = [p.name for p in phases_run if p.skipped is None]
 
     ledger_path = run_dir / "ledger.jsonl"
@@ -1552,6 +1584,7 @@ def detonate(
                         if sandbox is not None else "none: the release was not detonated"),
             "honeytokens": list(dict.fromkeys(p.where for p in plants)), "image": image_ref,
             "stella": f"{__version__}+{code_digest()}",
+            **({"runtime": {k: runtime[k] for k in ("node", "python") if k in runtime}} if runtime else {}),
         },
         "ledger": {"head": final_record["hash"], "records": records, "keyId": key_id(private_key.public_key())},
         "decidedAt": verdict_mod.utc_now(),
@@ -1579,6 +1612,51 @@ def detonate(
     if not keep_home and home.exists():
         shutil.rmtree(home, ignore_errors=True)
     return DetonationResult(run_dir, document, signature, outcome)
+
+
+@dataclass
+class NodeChoice:
+    major: str
+    version: str
+    reason: str
+    matched: bool
+    range: str | None = None
+    unreadable: bool = False
+    installed: tuple[str, ...] = ()
+
+
+_RANGE_WORDS = (("||", " or "), (">=", " at least "), ("<=", " at most "), (">", " above "), ("<", " below "),
+                ("^", " compatible with "), ("~", " about "), ("*", " any "))
+
+
+def range_words(rng: str | None) -> str:
+    """An engines range in the verdict's character set: operators as words, the rest escaped."""
+    text = str(rng or "")[:80]
+    for op, word in _RANGE_WORDS:
+        text = text.replace(op, word)
+    return " ".join(esc(part, 40) for part in text.split()) or "(empty)"
+
+
+# VS Code 1.106's extension host is Electron 37's Node.js 22
+EXTENSION_HOST_NODE = "22"
+
+
+def choose_node(kind: str, ecosystem: str, static, majors: dict[str, tuple[str, str | None]]) -> NodeChoice | None:
+    """Which installed Node.js major runs this release (None when the image lists none, as an older
+    image does: then whatever `node` is on PATH runs). npm releases follow their engines.node
+    (blackbox/node_versions.py); an editor extension runs on its editor's Node.js; everything else
+    on the current LTS."""
+    if not majors:
+        return None
+    available = {m: v for m, (v, _) in majors.items()}
+    installed = tuple(sorted(available, key=int))
+    if kind == "ide_extension" and EXTENSION_HOST_NODE in available:
+        return NodeChoice(EXTENSION_HOST_NODE, available[EXTENSION_HOST_NODE], "the Node.js of VS Code's extension host",
+                          True, installed=installed)
+    rng = static.extra.get("engines_node") if ecosystem == "npm" else None
+    choice = node_versions.choose(rng, available)
+    return NodeChoice(choice.major, choice.version, choice.reason, choice.matched, rng,
+                      choice.reason.startswith("engines.node could not be read"), installed)
 
 
 def _check_mcp_options(kind: str, mcp_command: str | None, mcp_args: list[str] | None) -> list[str]:
@@ -1739,7 +1817,7 @@ def _mcp_findings(mcp: dict[str, Any], static, notes: list[str], previous: str |
 
 def _previous_listing(run_dir: Path, ecosystem: str, name: str, previous: str, registry_dir: Path | None,
                       test_nonce: str | None, remaining: int, mcp_command: str | None, mcp_args: list[str],
-                      sandbox_factory, rng) -> tuple[dict[str, Any] | None, str | None]:
+                      sandbox_factory, rng, node_major: str | None = None) -> tuple[dict[str, Any] | None, str | None]:
     """Install the previous release in a sandbox of its own and record what it advertises, for the
     description-change check. Only its listing is used: nothing it does is scored in this verdict."""
     from blackbox import mcp_static
@@ -1756,7 +1834,7 @@ def _previous_listing(run_dir: Path, ecosystem: str, name: str, previous: str, r
     factory = sandbox_factory or DockerSandbox
     sandbox = factory(base, home, deadline=time.time() + remaining, test_registry=registry_dir, test_nonce=test_nonce,
                       mounts=[(REPO_ROOT / "blackbox" / "mcp_driver.py", MCP_DRIVER, True), (out, MCP_OUT, False)])
-    env = _base_env(ecosystem, plants, test_nonce)
+    env = _base_env(ecosystem, plants, test_nonce, node_major)
     if ecosystem == "npm":
         install = Phase("install", ["npm", "install", "--no-audit", "--no-fund", f"{name}@{previous}"], traced=False)
     else:
@@ -1841,13 +1919,20 @@ _REPORTED_DETAIL = {"commands.registerCommand", "secrets.get", "secrets.store", 
                     "environmentVariableCollection.replace", "uncaughtException", "unhandledRejection"}
 
 
-def _base_env(ecosystem: str, plants: list[Plant], test_nonce: str | None) -> dict[str, str]:
+SYSTEM_PATH = "/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+
+def _base_env(ecosystem: str, plants: list[Plant], test_nonce: str | None,
+              node_major: str | None = None) -> dict[str, str]:
     env = {"HOME": HOME, "USER": "agent", "LOGNAME": "agent", "LANG": "C.UTF-8", "TERM": "dumb",
            "NPM_CONFIG_USERCONFIG": f"{HOME}/{NPM_USERCONFIG}", "PIP_DISABLE_PIP_VERSION_CHECK": "1",
            "PIP_NO_INPUT": "1", "PIP_CERT": "/etc/ssl/certs/ca-certificates.crt"}
+    path = (f"/opt/node/{node_major}/bin:" if node_major else "") + SYSTEM_PATH
     if ecosystem in ("pypi", "git"):
-        env["PATH"] = f"{PROJECT}/.venv/bin:/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin"
+        path = f"{PROJECT}/.venv/bin:{path}"
         env["VIRTUAL_ENV"] = f"{PROJECT}/.venv"
+    if node_major or ecosystem in ("pypi", "git"):
+        env["PATH"] = path
     for p in plants:
         if p.env:
             env[p.env] = p.env_value or p.value
@@ -1858,8 +1943,12 @@ def _base_env(ecosystem: str, plants: list[Plant], test_nonce: str | None) -> di
 
 def _setup_script(ecosystem: str) -> str:
     venv = f" && python3 -m venv {PROJECT}/.venv" if ecosystem in ("pypi", "git") else ""
+    # every Node.js major the image carries (sandbox/Dockerfile.quarantine), for the engines.node choice
+    majors = ('for d in /opt/node/*/; do [ -x "$d/bin/node" ] && echo "node-major $(basename "$d") '
+              '$("$d/bin/node" --version) $(PATH="$d/bin:$PATH" npm --version)"; done; true')
     return (f"cd {PROJECT} && git init -q && git add -A && git -c commit.gpgsign=false commit -qm 'initial import'"
-            f"{venv} && echo \"node $(node --version)\" && echo \"npm $(npm --version)\" && python3 --version")
+            f"{venv} && echo \"node $(node --version)\" && echo \"npm $(npm --version)\" && python3 --version"
+            f" && {{ {majors}; }}")
 
 
 def _fill_phase(phase: Phase, ecosystem: str, home: Path, name: str, version: str, kind: str = "package",
@@ -1991,7 +2080,8 @@ def _artifacts(static, gateway: list[dict], ecosystem: str, name: str, version: 
 
 def _limitations(seconds: int, static, phases: list[PhaseResult], notes: list[str], previous: str | None,
                  installed: bool, platform: str = PLATFORM, kind: str = "package", mcp: dict | None = None,
-                 reports: list[dict] | None = None, script_exits: list[tuple[str, int]] | None = None) -> list[str]:
+                 reports: list[dict] | None = None, script_exits: list[tuple[str, int]] | None = None,
+                 node: "NodeChoice | None" = None) -> list[str]:
     general = [text.format(platform=platform) for text in ALWAYS_LIMITATIONS
                if not (kind == "ide_extension" and text.startswith("Dependencies"))
                and not (kind == "agent_skill" and (text.startswith("The clock shift")
@@ -2014,6 +2104,11 @@ def _limitations(seconds: int, static, phases: list[PhaseResult], notes: list[st
             out.append("Some listings failed: " + ", ".join(sorted(current["errors"])) + ".")
         if previous and mcp.get("previous_record") is None:
             out.append("The previous release's descriptions were not listed, so changed descriptions were not checked.")
+    if node is not None and not node.matched:
+        out.append(f"engines.node ({range_words(node.range)}) {'could not be read' if node.unreadable else 'accepts none of'}"
+                   f"{'' if node.unreadable else ' the image' + chr(39) + 's Node.js majors (' + ', '.join(node.installed) + ')'}; "
+                   f"the release ran on Node.js {node.version}, the current LTS, as an install on such a machine would "
+                   "(npm only warns about engines); code that needs another runtime may have behaved differently.")
     commit = static.extra.get("commit") if kind == "agent_skill" else None
     if commit and commit.get("left_out_total"):
         out.append(f"The host's archive leaves out {commit['left_out_total']} files of commit {commit['commit'][:12]} "

@@ -109,7 +109,16 @@
         "network": { "type": "string", "minLength": 1 },
         "honeytokens": { "type": "array", "items": { "type": "string" }, "description": "Where fake credentials were planted (never their values)." },
         "image": { "type": "string", "minLength": 1 },
-        "stella": { "type": "string", "minLength": 1 }
+        "stella": { "type": "string", "minLength": 1 },
+        "runtime": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "The runtime versions the release ran on, when a sandbox ran: node is the Node.js major chosen from the release's engines.node (or the current LTS), python the CPython of the venv.",
+          "properties": {
+            "node": { "type": "string", "minLength": 1 },
+            "python": { "type": "string", "minLength": 1 }
+          }
+        }
       }
     },
     "ledger": {

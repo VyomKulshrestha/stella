@@ -226,7 +226,17 @@ def document_errors(doc: Any) -> list[str]:
     if not isinstance(conditions, dict):
         out.append("conditions: expected an object")
     else:
-        _keys(conditions, ("phases", "seconds", "network", "honeytokens", "image", "stella"), (), "conditions", out)
+        _keys(conditions, ("phases", "seconds", "network", "honeytokens", "image", "stella"), ("runtime",),
+              "conditions", out)
+        runtime = conditions.get("runtime")
+        if "runtime" in conditions:
+            if not isinstance(runtime, dict):
+                out.append("conditions.runtime: expected an object")
+            else:
+                _keys(runtime, (), ("node", "python"), "conditions.runtime", out)
+                for key in ("node", "python"):
+                    if key in runtime:
+                        _str(runtime[key], f"conditions.runtime.{key}", out)
         _str_list(conditions.get("phases"), "conditions.phases", out)
         _int(conditions.get("seconds"), "conditions.seconds", out)
         _str(conditions.get("network"), "conditions.network", out)

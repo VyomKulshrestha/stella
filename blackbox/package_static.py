@@ -424,6 +424,9 @@ def check_npm(source, name: str, version: str, previous: str | None,
         result.missing_release = True
         result.notes.append(f"{esc(name)}@{esc(version)} is not in the registry's metadata")
         return result
+    engines = cur.get("engines") if isinstance(cur.get("engines"), dict) else {}
+    if isinstance(engines.get("node"), str):
+        result.extra["engines_node"] = engines["node"][:256]  # which Node.js runs it (detonate.choose_node)
     prev = versions.get(previous) if previous else None
     if previous:
         result.previous_found = isinstance(prev, dict)
