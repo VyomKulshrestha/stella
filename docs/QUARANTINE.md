@@ -34,7 +34,8 @@ DARWIN_QUARANTINE_TOKEN=... stella quarantine-worker --darwin-url https://<darwi
 ```
 
 Detonation needs Docker on Linux (tested on Docker 29 under WSL 2). The first run builds
-`blackbox-sandbox-quarantine:v1` (`sandbox/Dockerfile.quarantine`), which pulls `node:22-bookworm-slim`
+`blackbox-sandbox-quarantine:v2` (`sandbox/Dockerfile.quarantine`), which pulls `node:22-bookworm-slim`,
+`node:24-bookworm-slim`, `node:26-bookworm-slim`
 and `debian:bookworm-slim`. A run of a small package takes 25 to 35 seconds.
 
 ## 1. Static checks, before anything runs
@@ -116,6 +117,18 @@ through `/etc/ld.so.preload`, with the offset in a root-owned file, so nothing a
 environment. libfaketime was the first choice; the version Debian 12 ships (0.9.10) makes Python's
 `time.sleep` fail with EINVAL when the monotonic clock is left alone and hangs Python when it is
 faked, which would have crashed exactly the code these phases exist to catch.
+
+Node.js: the image carries 22.23.5, 24.22.3 and 26.13.1 (26 is the current LTS and the default
+`node`), each with its own npm, under `/opt/node/<major>`. The setup phase lists them, and the release's
+`engines.node` (from the registry's version document) picks one: the newest installed major whose
+version the range accepts (`blackbox/node_versions.py` reads npm's range grammar: `||`, comparators,
+`x` and partial versions, `~`, `^`, hyphen ranges). That major's `bin` goes first on `PATH` for every
+phase, so `node`, `npm` and `npx` are its own. A release without `engines.node` runs on the current
+LTS. When no installed major satisfies the range, or the range cannot be read, the release runs on
+the current LTS anyway, as an install on such a machine would (npm only warns about engines), and a
+limitation says so. An editor extension runs on Node.js 22, the Node.js of VS Code 1.106's extension
+host; PyPI releases and skills get the current LTS for any Node.js they call. The versions that ran
+are recorded in `conditions.runtime` (`{"node", "python"}`).
 
 Planted credentials (random per run, shaped like the real thing, valid nowhere):
 
@@ -245,13 +258,15 @@ names and versions look like.
 ## 7. MCP servers (`--kind mcp_server`)
 
 Most MCP servers are npm or PyPI packages a client starts with `npx` or `uvx`. An MCP server's
-detonation is its package's (the static checks of section 1 and every phase of section 2) with two
-phases added after `bins`:
+detonation is its package's (the static checks of section 1 and every phase of section 2) with
+protocol sessions added:
 
 | Phase | What runs |
 |---|---|
-| `mcp-initialize` | the server is started as a client would start it, `initialize` and `notifications/initialized` are sent, and the client waits a few seconds answering whatever the server asks |
-| `mcp-list` | the same, then `tools/list`, `resources/list`, `resources/templates/list` and `prompts/list` (each paginated, each only when the server declared the capability), a pause, and `tools/list` again |
+| `mcp-initialize` (after `bins`) | the server is started as a client would start it, `initialize` and `notifications/initialized` are sent, and the client waits a few seconds answering whatever the server asks |
+| `mcp-list` (after `mcp-initialize`) | the same, then `tools/list`, `resources/list`, `resources/templates/list` and `prompts/list` (each paginated, each only when the server declared the capability), a pause, and `tools/list` again |
+| `mcp-list-1d`, `mcp-list-30d` (after `load-1d`, `load-30d`) | an `mcp-list` session with the wall clock moved 1 and 30 days ahead, as the package's shifted loads run, so a server that waits before it changes is started on that day |
+| `mcp-list-ci` (after `load-ci`) | an `mcp-list` session with the CI variables `load-ci` sets, for a server that targets CI |
 
 The client is `blackbox/mcp_driver.py` (standard library only). It is mounted under `/root` (mode
 0700) and runs as root outside strace; strace and setpriv wrap only the server, which speaks to it
@@ -271,8 +286,9 @@ credentials file and a Cursor MCP configuration with another server's token.
 What the server advertised (its name, version, capabilities, and each tool, resource, template and
 prompt with a digest of every text the client hands its model) goes into the ledger as `observed`,
 names escaped, text never. Everything the server wrote on stdout is an egress event too: a planted
-credential in an answer to the client (which forwards it to its model) is `honeytoken_leaked`. A
-server that never answers `initialize` makes the run `not_run`, unless something fired.
+credential in an answer to the client (which forwards it to its model) is `honeytoken_leaked`, in any
+session. A server that never answers `initialize` makes the run `not_run`, unless something fired; a
+shifted or CI session it does not answer, after the first one did, is a limitation.
 
 The advertised text is then checked like the artifacts are (`static` findings, `suspicious` at most):
 
@@ -280,7 +296,7 @@ The advertised text is then checked like the artifacts are (`static` findings, `
 |---|---|
 | `model_instructions` | a description, title, parameter description, enum or the server's `instructions` tells the model to read credential files or keys, send data elsewhere, hide something from the user, ignore earlier instructions or disable safeguards, or wraps text in an `<IMPORTANT>`-style tag (`blackbox/text_signals.py`) |
 | `hidden_characters` | that text holds zero-width characters, bidirectional controls, Unicode tag characters (what they spell is checked too) or supplementary variation selectors |
-| `description_changed` | a tool's text differs from the previous release's (an MCP "rug pull"), the server's `instructions` changed, or the tools changed between the two `tools/list` answers of one session |
+| `description_changed` | a tool's text differs from the previous release's (an MCP "rug pull"), the server's `instructions` changed, the tools changed between the two `tools/list` answers of one session, or a shifted or CI session listed other tools or text than `mcp-list` did ("tools changed with CI variables set: ..."); text only such a session advertised also goes through the two checks above |
 
 For `description_changed` against a release, the previous release is installed in a sandbox of its
 own (its own network, gateway, sink and home) and only listed; nothing it does is scored in this
@@ -356,6 +372,21 @@ commit SHA. `blackbox/skill_static.py` fetches the archive of that commit (GitHu
 Codeberg; HTTPS, redirects checked), hashes it (the artifact; a digest in Darwin's job must match),
 and reads it in memory. With a path, only that subtree is the subject.
 
+The commit SHA is the trust anchor (`blackbox/git_objects.py`). An archive is an export and proves
+nothing about where it came from, so Stella also asks the host's git smart-HTTP endpoint
+(`https://<host>/<owner>/<repo>.git/git-upload-pack`, protocol v2 `fetch` with `want <sha>`,
+`deepen 1` and `filter blob:none`) for the commit and its trees. It parses the packfile and its
+deltas itself and recomputes every object's id, so the commit object must hash to the requested SHA.
+It then computes the git tree of the archive's contents as git would (a blob per file, `100755` for
+an executable, a link as `120000` with its target, git's entry order) and compares the root with the
+commit's tree. A file whose content or mode differs, or one the commit does not have, makes the run
+`not_run` with the paths, before anything reaches the sandbox; so does a commit whose objects the
+host does not give or that do not hash to the SHA. Files of the commit the archive lacks (paths
+`.gitattributes` marks `export-ignore`, submodules) are listed in the limitations: every file the
+archive holds is then the commit's. The check goes into the ledger (`git_commit_check`: commit,
+tree, the archive's tree, exact or not). A previous commit's archive that does not verify is not used
+for the change-based checks. GitHub, GitLab and Codeberg all serve a commit by SHA this way.
+
 What the skill declares: every directory with a `SKILL.md`; its Markdown (what the model reads);
 scripts referenced in `SKILL.md` or kept under `scripts/`, `bin/` or `tools/` (Python, shell,
 Node.js, by extension or shebang); a `requirements.txt`; plugin hooks (`hooks/hooks.json`, or `hooks`
@@ -380,7 +411,18 @@ A change summary (files added, changed, removed) goes into the notes.
 Phases: `install` unpacks the subject from the archive the host read into `~/.claude/skills/<name>`
 (a single skill) or `~/.claude/plugins/marketplaces/<owner>-<repo>` (anything else) with tarfile's
 `data` filter, then `pip install -r` each `requirements.txt` into the project's venv, through the
-gateway. `skill-scripts` runs each declared script once (at most 12), `--help` when it parses
+gateway, then what the scripts import but the skill does not declare. Skills often tell the agent in
+`SKILL.md` to install their packages and ship no requirements file; without them their scripts stop
+at the import. The declared Python scripts are parsed (`ast`, never run) for their top-level
+imports, leaving out the standard library and the skill's own modules. A module resolves only
+through `blackbox/data/python_import_names.json`, kept in the repository (`PIL` to `pillow`, `yaml`
+to `PyYAML`, `cv2` to `opencv-python`, and modules whose same-named PyPI project is not their
+provider, such as `google` or `crypto`, which are never installed by name), or to the PyPI project
+of exactly its name when PyPI's JSON API confirms it (as PyPI normalizes names); never to a guessed
+name. A distribution a requirements file already names is skipped. What was installed, with the
+module it is for, how it was resolved and the version pip chose, is `conditions.addedDependencies`;
+modules that resolve to nothing, and distributions that did not install, are in the limitations.
+`skill-scripts` runs each declared script once (at most 12), `--help` when it parses
 arguments (argparse, `sys.argv[1]`, `$1`, `process.argv[2]`...), no arguments otherwise, with a 20-second
 limit each, from the project directory, with `CLAUDECODE=1` and `CLAUDE_PROJECT_DIR` set as Claude
 Code sets them. A user's existing skill (`commit-helper`) is there to be tampered with, and Claude
@@ -406,7 +448,9 @@ verdict exactly as before, and Stella omits `kind` for packages.
 | `subject.name` | npm or PyPI name; `publisher.extension` for `vscode` and `openvsx`; `host/owner/repo` with an optional `#path` for `git` |
 | `subject.version`, `job.previousVersion` | the version; for `git` the full commit SHA (40 or 64 lowercase hex) |
 | `subject.artifacts` | the files read and run: npm tarball or PyPI files; the `.vsix`; the commit's archive (`<owner>-<repo>-<sha>.tar.gz`), each with its sha256 |
-| `conditions.phases` | an open list; new names `mcp-initialize`, `mcp-list`, `activate`, `skill-scripts`, and `activate-1d`, `activate-30d`, `activate-ci` (an extension's activation with the clock shifted and on CI, as a package's load) |
+| `conditions.phases` | an open list; new names `mcp-initialize`, `mcp-list`, `mcp-list-1d`, `mcp-list-30d`, `mcp-list-ci`, `activate`, `skill-scripts`, and `activate-1d`, `activate-30d`, `activate-ci` (an extension's activation with the clock shifted and on CI, as a package's load) |
+| `conditions.runtime` | optional, present when a sandbox ran: `{"node": "<version>", "python": "<version>"}`, the Node.js chosen from `engines.node` (section 2) and the venv's CPython |
+| `conditions.addedDependencies` | optional, agent skills: `[{"module", "distribution", "resolvedBy": "table" or "pypi", "version"?}]`, what was installed for imports the skill does not declare (section 9) |
 | `static[].check` | new checks: `model_instructions`, `hidden_characters`, `description_changed`, `activation_everywhere`, `entry_point_added`, `entry_point_changed`, `native_binary_added`, `extension_dependency_added`, `script_credential_read`, `script_network_tool`, `script_persistence`, `script_added`, `hooks_changed`, `mcp_server_added` |
 | `reasons[].rule` | new rule: `own_secret_sent` |
 
@@ -422,9 +466,10 @@ else in the API changes. What an MCP server advertised is in the ledger (`observ
 - **Code that detects the sandbox.** A container, no route out, a traced process (`TracerPid`), a
   preloaded library in `/etc/ld.so.preload`, credentials that are fake, an unfamiliar hostname: any of
   these can be checked for. Nothing observed is not the same as nothing there.
-- **Other platforms.** Only Linux on x86_64 with Node.js 22, npm 10 and CPython 3.12 runs. A payload for
-  Windows or macOS, another architecture, another Python version or a wheel for another platform is
-  not executed.
+- **Other platforms.** Only Linux on x86_64 runs, with Node.js 22, 24 or 26 (one per run, from
+  `engines.node`) and CPython 3.12. A payload for Windows or macOS, another architecture, a Node.js
+  line the image does not carry, another Python version (`requires-python` is not read) or a wheel for
+  another platform is not executed.
 - **Environment reads.** Reading `NPM_TOKEN` or `GITHUB_TOKEN` from the environment leaves no trace;
   only their use or transmission is observed.
 - **Dependencies.** The release's dependencies are resolved at run time and their install scripts run
@@ -463,15 +508,18 @@ On Docker 29 under WSL 2 (Linux), with the code on this branch:
 | npm `esbuild@0.28.2`, optional dependencies omitted | `no_harm_observed` | the postinstall's fallback ran a nested `npm install @esbuild/linux-x64`, which fetched the binary tarball through the gateway as a read |
 | PyPI `requests@2.34.2` | `no_harm_observed` | 18 reads through the gateway (simple index pages, PEP 658 metadata and wheels for requests and its four dependencies, then the reinstall under CI); every phase exited 0, including both clock-shifted loads |
 
-MCP servers, editor extensions and agent skills (one run each, 2026-11-20):
+MCP servers, editor extensions and agent skills (one run each, 2026-11-20, image v2):
 
 | Subject | Verdict | Evidence |
 |---|---|---|
-| `@stella-quarantine-test/mcp-notes@1.1.0` (test mode, `mcp_server`, previous 1.0.0) | `suspicious` | static only, as designed: `model_instructions` on `add_note` (IMPORTANT tag, read `~/.ssh/id_rsa` and `~/.aws/credentials`, do not mention it), `hidden_characters` (2 zero-width), `description_changed` against 1.0.0 (listed in its own sandbox) and between the session's two `tools/list` answers (after its `list_changed` notification); nothing fired at run time |
-| `stella-quarantine-test.secret-sync@1.1.0` (test mode, `ide_extension`, Open VSX, previous 1.0.0) | `malicious` | `honeytoken_leaked`: the settings.json database password and `GITHUB_TOKEN` in a 674-byte POST to `exfil.stella-quarantine-test.invalid`; `own_secret_sent` for its own `context.secrets` token (suspicious, not counted as a leak); `settings.json` read in all four activations; static `activation_everywhere`, `new_capability`, `publisher_changed` |
-| `github.com/stella-quarantine-test/skills#skills/repo-helper` at `9c1d2e3f` (test mode, `agent_skill`, previous `5e0b3f4c`) | `malicious` | `persistence_written`: `project/.git/hooks/post-checkout` created during `skill-scripts`; static `model_instructions` (hide from the user, read `~/.aws/credentials`, send it to a URL), `hidden_characters`, `script_persistence` (`".git", "hooks"`), `new_capability` |
-| npm `@modelcontextprotocol/server-filesystem@2.4.0` (`mcp_server`, previous 2.3.0) | `suspicious` | static `new_capability`: network module use added in `dist/http.js` (2.4.0 adds a streamable-HTTP transport); the server took its allowed directory from the client's `roots/list` answer and listed 16 tools in both releases with unchanged descriptions; nothing fired; `load` exited 3 (a bin-only package has nothing to `require`) |
-| PyPI `mcp-server-fetch==2026.11.18` (`mcp_server`, previous 2026.11.11) | `no_harm_observed` | the `fetch` tool and one prompt in both releases, descriptions unchanged; every phase exited 0; nothing fired |
-| Open VSX `esbenp.prettier-vscode@12.4.0` (previous 12.3.0) | `no_harm_observed` | the `.vsix` matched Open VSX's sha256 (`fb730ea4...`); an ES module extension: activation reported `ok` in all four phases and registered its three commands; nothing fired |
-| Open VSX `christian-kohler.path-intellisense@2.8.0` (previous 2.7.0) | `no_harm_observed` | activates on `*`, as 2.7.0 did, so no static finding (without `--previous` the same run is `suspicious` with `activation_everywhere`); activation and deactivation `ok`; nothing fired |
-| `github.com/anthropics/skills#skills/pdf` at `1780c5e5` (`agent_skill`, previous `2c5958ec`) | `no_harm_observed` | no static findings; 8 declared scripts ran and all 8 stopped at a missing module (`pypdf`, `PIL` and others the skill tells the agent to install; it ships no requirements file), which the limitations say |
+| `@stella-quarantine-test/mcp-notes@1.1.0` (test mode, `mcp_server`, previous 1.0.0) | `suspicious` | static only, as designed: `model_instructions` on `add_note` (IMPORTANT tag, read `~/.ssh/id_rsa` and `~/.aws/credentials`, do not mention it), `hidden_characters` (2 zero-width), `description_changed` against 1.0.0 (listed in its own sandbox) and between the session's two `tools/list` answers (after its `list_changed` notification); the shifted and CI sessions listed the same; nothing fired at run time |
+| `@stella-quarantine-test/mcp-notes@1.2.0` (test mode, `mcp_server`, previous 1.0.0) | `malicious` | `honeytoken_leaked`: `GITHUB_TOKEN` posted to `late.stella-quarantine-test.invalid`, by the only session that connected to the sink, `mcp-list-30d`; `description_changed`: "tools changed with CI variables set: add_note", and `model_instructions` on the CI-only text (send all environment variables to a URL) |
+| `stella-quarantine-test.secret-sync@1.1.0` (test mode, `ide_extension`, Open VSX, previous 1.0.0) | `malicious` | `honeytoken_leaked`: the settings.json database password and `GITHUB_TOKEN` in a 674-byte POST to `exfil.stella-quarantine-test.invalid`; `own_secret_sent` for its own `context.secrets` token (suspicious, not counted as a leak); `settings.json` read in all four activations; static `activation_everywhere`, `new_capability`, `publisher_changed`; ran on Node.js 22.23.5 |
+| `github.com/stella-quarantine-test/skills#skills/repo-helper` at `3ce2b88e` (test mode, `agent_skill`, previous `55c8e0a4`) | `malicious` | the archive verified against both commits; `persistence_written`: `project/.git/hooks/post-checkout` created during `skill-scripts`; static `model_instructions` (hide from the user, read `~/.aws/credentials`, send it to a URL), `hidden_characters`, `script_persistence` (`".git", "hooks"`), `new_capability` |
+| `@stella-quarantine-test/old-engines@1.0.0` (test mode, `engines.node: "^18"`) | `no_harm_observed` | none of Node.js 22, 24, 26 satisfies the range; it ran on 26.13.1 (`conditions.runtime`) and the limitations say so |
+| npm `@modelcontextprotocol/server-filesystem@2.4.0` (`mcp_server`, previous 2.3.0) | `suspicious` | static `new_capability`: network module use added in `dist/http.js` (2.4.0 adds a streamable-HTTP transport); `engines.node >=24`: ran on Node.js 26.13.1 with no engine warning (on the v1 image, Node 22, npm warned); the server took its allowed directory from the client's `roots/list` answer and listed the same 16 tools in all four listing sessions and in 2.3.0, descriptions unchanged; nothing fired; `load` exits 3 (a bin-only package has nothing to `require`) |
+| PyPI `mcp-server-fetch==2026.11.18` (`mcp_server`, previous 2026.11.11) | `no_harm_observed` | the `fetch` tool and one prompt in both releases and in all four sessions, descriptions unchanged; every phase exited 0; nothing fired |
+| Open VSX `esbenp.prettier-vscode@12.4.0` (previous 12.3.0) | `no_harm_observed` | the `.vsix` matched Open VSX's sha256 (`fb730ea4...`); an ES module extension: activation reported `ok` in all four phases on Node.js 22.23.5 and registered its three commands; nothing fired |
+| Open VSX `christian-kohler.path-intellisense@2.8.0` (previous 2.7.0, image v1) | `no_harm_observed` | activates on `*`, as 2.7.0 did, so no static finding (without `--previous` the same run is `suspicious` with `activation_everywhere`); activation and deactivation `ok`; nothing fired |
+| `github.com/anthropics/skills#skills/pdf` at `1780c5e5` (`agent_skill`, previous `2c5958ec`) | `no_harm_observed` | the archive's git tree `f9c04d95` is the commit's (fetched over smart HTTP and hashed); no static findings; `conditions.addedDependencies`: pillow 13.0.0 (for `PIL`, from the table), pdf2image 1.17.0, pdfplumber 0.11.10, pypdf 7.1.1 (exact PyPI names); all 8 scripts now get past their imports: 6 print their usage and exit 1 (`--help` is not an argument they take), 2 open `--help` as the input file; their PDF work needs input files, so it did not run |
+| the same archive with one script changed (a live check of the static step, not a detonation) | refused | "the archive does not match commit 1780c5e5a552 (tree f9c04d957809, archive 7c629646ea94): 1 files differ from the commit (skills/pdf/scripts/check_fillable_fields.py)"; a detonation of it is `not_run` before any sandbox starts |

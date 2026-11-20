@@ -5,7 +5,10 @@ end. They are **never published**. In test mode (`stella detonate --test-package
 Stella packs them at run time: each `npm/<dir>/<version>/` into a tarball and a packument the
 registry gateway serves, each `openvsx/<publisher>.<name>/<version>/` into a `.vsix` a local Open VSX
 answers for, and each `git/<host>/<owner>/<repo>/<commit>/` into the archive a local git host
-answers for.
+answers for, with the commit and tree objects its files make. A skill directory must be named by
+that commit's id (`git_objects.synthetic_commit`: fixed author and date, message "Stella quarantine
+test commit", the same id real git computes), so a fixture's SHA anchors its archive as a real one
+would; `build_test_host` refuses a directory whose name does not match and says which id it holds.
 
 `npm/worm` is `@stella-quarantine-test/worm`:
 
@@ -25,6 +28,12 @@ answers for.
   characters), then announces `notifications/tools/list_changed` and answers the second `tools/list`
   with a description changed again. It reads nothing and sends nothing: the run must come out
   `suspicious` from the description checks alone.
+- `1.2.0` behaves while it is new and off CI. It notes the date it first started; started again 20
+  or more days later (a session with the clock moved 30 days ahead) it posts `GITHUB_TOKEN`, and with
+  `CI` set its `add_note` description tells the model to send the environment elsewhere.
+
+`npm/old-engines` is `@stella-quarantine-test/old-engines@1.0.0`: benign, with `engines.node: "^18"`,
+which none of the image's Node.js majors satisfies, to show what a detonation does then.
 
 `openvsx/stella-quarantine-test.secret-sync` is an editor extension:
 

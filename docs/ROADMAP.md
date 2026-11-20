@@ -76,9 +76,12 @@ Tick items here as they land. Each milestone ends with a commit and push.
 - [x] Contract: `subject.kind`, ecosystems `vscode`, `openvsx`, `git`, the new phases; worker jobs carry an optional `kind`
 - [x] Test subjects for each (a poisoned MCP server, an extension that posts its secrets, a skill script that writes a git hook), inert outside a test-mode detonation, and docker tests; live runs on two MCP servers, two Open VSX extensions and a skill from anthropics/skills
 - [x] The capture sink reads chunked request bodies (Node's client chunks a body sent without a length; such an exfiltration was logged as an empty POST)
+- [x] The commit SHA anchors a git archive: the commit and its trees fetched over the host's smart-HTTP endpoint and hashed again, the archive's git tree computed and compared; content that differs, files the commit lacks, or a commit that cannot be had make the run `not_run` (verified live on GitHub, GitLab and Codeberg; a tampered anthropics/skills archive refused)
+- [x] Node.js 22, 24 and 26 in the image; the release's `engines.node` picks the newest major it accepts, the current LTS otherwise (said in the limitations); `conditions.runtime`
+- [x] MCP sessions again with the clock moved 1 and 30 days and on CI (`mcp-list-1d`, `mcp-list-30d`, `mcp-list-ci`), compared with the first; a test server that leaks only after 20 days and changes its tools on CI is caught
+- [x] Install what a skill's scripts import but do not declare, resolved only through a table kept in the repository or an exact PyPI name PyPI confirms; `conditions.addedDependencies` (Anthropic's pdf skill: pillow, pdf2image, pdfplumber, pypdf installed, its scripts now get past their imports)
 - [ ] Run an agent with a skill, behind a flag: needs the agent runtime's model egress joined to the detonation network, and costs model calls per release
-- [ ] Check a git archive against the commit's tree hash (today the archive is the host's export of the commit, trusted as served)
-- [ ] Install what a skill's scripts import when it ships no requirements file (Anthropic's pdf skill tells the agent to pip-install its modules; its scripts stop at the import)
+- [ ] Read `requires-python` and carry more CPython versions (only 3.12 runs today)
 - [ ] Run against Darwin Cloud's real worker API (tested here against a stand-in server only)
 
 ## Later

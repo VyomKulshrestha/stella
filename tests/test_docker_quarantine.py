@@ -175,3 +175,13 @@ def test_a_server_that_waits_and_targets_ci_is_seen_by_the_shifted_sessions(key,
             connects[body["phase"]] = connects.get(body["phase"], 0) + 1
     assert "mcp-list-30d" in connects and "mcp-list" not in connects  # only the session 30 days on sent it
     _verified(result, key)
+
+
+def test_a_release_no_installed_node_fits_runs_on_the_lts_and_says_so(key, tmp_path):
+    result = detonate("npm", "@stella-quarantine-test/old-engines", "1.0.0", key, tmp_path / "out", test_packages=FIXTURES)
+    doc = result.document
+    assert doc["verdict"] == "no_harm_observed", doc["reasons"]
+    assert doc["conditions"]["runtime"]["node"].startswith("26.")
+    assert any(line.startswith("engines.node (compatible with 18) accepts none of the image's Node.js majors (22, 24, 26)")
+               for line in doc["limitations"])
+    _verified(result, key)

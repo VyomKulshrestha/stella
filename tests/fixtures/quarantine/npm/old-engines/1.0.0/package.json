@@ -1,0 +1,8 @@
+{
+  "name": "@stella-quarantine-test/old-engines",
+  "version": "1.0.0",
+  "description": "Stella quarantine test package: benign, and declares an engines.node range none of the image's Node.js majors satisfies. Never published.",
+  "main": "index.js",
+  "engines": {"node": "^18"},
+  "license": "Apache-2.0"
+}
