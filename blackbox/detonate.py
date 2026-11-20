@@ -1297,7 +1297,8 @@ def _artifacts(static, gateway: list[dict], ecosystem: str, name: str, version: 
         if ecosystem == "npm":
             ours = filename == f"{name.split('/')[-1]}-{version}.tgz" and "/-/" in path
         else:
-            ours = (g.get("host") == "files.pythonhosted.org"
+            # release files only: pip also fetches each wheel's PEP 658 `.metadata` sidecar
+            ours = (g.get("host") == "files.pythonhosted.org" and filename.endswith((".whl", ".tar.gz", ".zip"))
                     and _normalize_dist(filename).startswith(_normalize_dist(f"{name}-{version}")))
         if not ours:
             continue

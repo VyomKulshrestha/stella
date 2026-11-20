@@ -430,3 +430,23 @@ def test_pypi_helpers_read_the_venv(tmp_path):
 def test_verdict_details_keep_to_a_fixed_character_set():
     assert det.clean_detail('POST https://x/<script>"\n') == "POST https://x/?script???"
     assert len(det.clean_detail("a" * 1000)) == 603
+
+
+def test_artifacts_are_release_files_only():
+    from blackbox.package_static import StaticResult
+
+    static = StaticResult("pypi", "requests", "2.34.2", None)
+    static.artifacts = [{"filename": "requests-2.34.2.tar.gz", "url": "u", "sha256": "a" * 64}]
+
+    def read(path, sha):
+        return {"host": "files.pythonhosted.org", "method": "GET", "path": path, "kind": "read", "status": 200,
+                "response_sha256": sha}
+
+    gateway = [read("/packages/aa/requests-2.34.2-py3-none-any.whl.metadata", "b" * 64),
+               read("/packages/aa/requests-2.34.2-py3-none-any.whl", "c" * 64),
+               read("/packages/bb/urllib3-2.0.0-py3-none-any.whl", "d" * 64),
+               read("/packages/aa/requests-2.34.2.tar.gz", "e" * 64)]
+    notes: list[str] = []
+    arts = det._artifacts(static, gateway, "pypi", "requests", "2.34.2", notes)
+    assert [a["filename"] for a in arts] == ["requests-2.34.2.tar.gz", "requests-2.34.2-py3-none-any.whl"]
+    assert "differs from the file the static checks read" in notes[0]  # the sdist served != the sdist read
