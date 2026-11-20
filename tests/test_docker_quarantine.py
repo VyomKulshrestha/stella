@@ -154,3 +154,24 @@ def test_a_skill_that_writes_a_git_hook_is_malicious(key, tmp_path):
                                                    "new_capability"}
     assert doc["conditions"]["phases"] == ["install", "skill-scripts"]
     _verified(result, key)
+
+
+def test_a_server_that_waits_and_targets_ci_is_seen_by_the_shifted_sessions(key, tmp_path):
+    result = detonate("npm", "@stella-quarantine-test/mcp-notes", "1.2.0", key, tmp_path / "out", previous="1.0.0",
+                      test_packages=FIXTURES, kind="mcp_server")
+    doc = result.document
+    rules = {r["rule"]: r["detail"] for r in doc["reasons"]}
+    assert doc["verdict"] == "malicious", doc["reasons"]
+    assert rules["honeytoken_leaked"] == "env_github_token in egress:late.stella-quarantine-test.invalid"
+    static = [(f["check"], f["detail"]) for f in doc["static"]]
+    assert ("description_changed", "tools changed with CI variables set: add_note") in static
+    assert {"mcp-list-1d", "mcp-list-30d", "mcp-list-ci"} <= set(doc["conditions"]["phases"])
+    sink = (result.run_dir / "net" / "resolv.conf").read_text().split()[1]  # the capture sink's address
+    connects = {}
+    for line in (result.run_dir / "ledger.jsonl").read_text().splitlines():
+        body = json.loads(line)["body"]
+        if (body.get("source") == "strace" and body.get("kind") == "connect" and body.get("port") == 443
+                and body.get("address") == sink):
+            connects[body["phase"]] = connects.get(body["phase"], 0) + 1
+    assert "mcp-list-30d" in connects and "mcp-list" not in connects  # only the session 30 days on sent it
+    _verified(result, key)

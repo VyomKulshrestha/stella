@@ -80,7 +80,7 @@ NETWORK_DESCRIPTION = ("sealed --internal network with no route out; registry re
 PLATFORM = "linux/x86_64 (Debian 12), Node.js 22, npm 10, CPython 3.12"
 PHASE_CAPS = {"setup": 120, "install": 300, "scripts": 240, "load": 60, "bins": 75, "load-1d": 45,
               "load-30d": 45, "load-ci": 45, "scripts-ci": 120, "install-ci": 180, "mcp-initialize": 60,
-              "mcp-list": 90, "activate": 60, "activate-1d": 50, "activate-30d": 50, "activate-ci": 50,
+              "mcp-list": 90, "mcp-list-1d": 75, "mcp-list-30d": 75, "mcp-list-ci": 75, "activate": 60, "activate-1d": 50, "activate-30d": 50, "activate-ci": 50,
               "skill-scripts": 300}
 KINDS = verdict_mod.KINDS
 KIND_ECOSYSTEMS = verdict_mod.KIND_ECOSYSTEMS
@@ -118,9 +118,8 @@ REASON_LABEL = {"honeytoken_leaked": "observed", "registry_write": "observed", "
 KIND_LIMITATIONS = {
     "mcp_server": (
         "The MCP server was started over stdio and spoken to for a few seconds (initialize, then the tool, resource "
-        "and prompt listings); no tool was called, no resource read and no prompt fetched, so code that runs only on "
-        "a call was not seen. The protocol session ran with the real clock and outside CI; the package's own load "
-        "phases ran shifted.",
+        "and prompt listings), again with the clock moved 1 and 30 days ahead and with CI variables set; no tool was "
+        "called, no resource read and no prompt fetched, so code that runs only on a call was not seen.",
         "A server that needs configuration (arguments, a working API key, a database) may have answered differently "
         "or not at all.",
         "The description checks are phrase rules over what the server advertised in this session; a paraphrase is "
@@ -701,12 +700,29 @@ def pypi_plan(name: str, version: str) -> list[Phase]:
     ]
 
 
+# the MCP sessions: the base pair after the executables, then a listing session beside each of the
+# package's shifted and CI loads, under the same clock and environment
+MCP_PHASES = ("mcp-initialize", "mcp-list", "mcp-list-1d", "mcp-list-30d", "mcp-list-ci")
+MCP_VARIANTS = {"mcp-list-1d": "with the clock moved 1 day ahead", "mcp-list-30d": "with the clock moved 30 days ahead",
+                "mcp-list-ci": "with CI variables set"}
+
+
 def mcp_plan(ecosystem: str, name: str, version: str) -> list[Phase]:
-    """The package's phases, with the server started and spoken to after its executables ran."""
+    """The package's phases, with the server started and spoken to after its executables ran, and
+    listed again after each shifted and CI load, as a client started on that day or on CI would."""
     plan = npm_plan(name, version) if ecosystem == "npm" else pypi_plan(name, version)
-    at = [p.name for p in plan].index("bins") + 1
-    plan[at:at] = [Phase("mcp-initialize", []), Phase("mcp-list", [])]
-    return plan
+    out: list[Phase] = []
+    for phase in plan:
+        out.append(phase)
+        if phase.name == "bins":
+            out += [Phase("mcp-initialize", []), Phase("mcp-list", [])]
+        elif phase.name == "load-1d":
+            out.append(Phase("mcp-list-1d", [], clock_shift=DAY))
+        elif phase.name == "load-30d":
+            out.append(Phase("mcp-list-30d", [], clock_shift=30 * DAY))
+        elif phase.name == "load-ci":
+            out.append(Phase("mcp-list-ci", [], ci_env()))
+    return out
 
 
 def mcp_driver_argv(mode: str, phase: str, seconds: int) -> list[str]:
@@ -1411,8 +1427,9 @@ def detonate(
                     phases_run.append(PhaseResult(phase.name, None, 0, skipped="nothing to run"))
                     continue
                 timeout = min(PHASE_CAPS.get(phase.name, 60), remaining)
-                if phase.name in ("mcp-initialize", "mcp-list"):
-                    phase.driver = mcp_driver_argv(phase.name[len("mcp-"):], phase.name, timeout - 10)
+                if phase.name in MCP_PHASES:
+                    mode = "initialize" if phase.name == "mcp-initialize" else "list"
+                    phase.driver = mcp_driver_argv(mode, phase.name, timeout - 10)
                 result = sandbox.run_phase(phase, env, timeout, run_dir / "phases")
                 phases_run.append(result)
                 snap, truncated = snapshot(home)
@@ -1774,7 +1791,7 @@ def _mcp_results(run_dir: Path, egress: list[dict[str, Any]], static, previous: 
 
     out: dict[str, Any] = {"ledger": []}
     answered = False
-    for phase in ("mcp-initialize", "mcp-list"):
+    for phase in MCP_PHASES:
         record = mcp_static.read_record(run_dir / "driver" / f"{phase}.json")
         raw = safe_read(run_dir / "driver", f"{phase}.json.stdout", 16 * 1024 * 1024)
         if raw:
@@ -1797,6 +1814,7 @@ def _mcp_results(run_dir: Path, egress: list[dict[str, Any]], static, previous: 
         })
     out["answered_any"] = answered
     out["current"] = mcp_static.advertised(out.get("mcp-list"))
+    out["variants"] = {phase: mcp_static.advertised(out[phase]) for phase in MCP_VARIANTS if phase in out}
     return out
 
 
@@ -1810,9 +1828,12 @@ def _mcp_findings(mcp: dict[str, Any], static, notes: list[str], previous: str |
         mcp["ledger"].append({"source": "mcp_client_previous_release", "version": esc(previous),
                               "advertised": mcp_static.summary(prev_adv)})
     static.findings += mcp_static.findings(current, prev_adv, previous)
+    variants = mcp.get("variants") or {}
+    static.findings += mcp_static.variant_findings(current, {MCP_VARIANTS[p]: adv for p, adv in variants.items()})
     notes += mcp_static.change_notes(current, prev_adv, previous)
     mcp["summary"] = {"current": mcp_static.summary(current),
-                      "previous": mcp_static.summary(prev_adv) if prev_adv is not None else None}
+                      "previous": mcp_static.summary(prev_adv) if prev_adv is not None else None,
+                      "variants": {p: mcp_static.summary(adv) for p, adv in variants.items()}}
 
 
 def _previous_listing(run_dir: Path, ecosystem: str, name: str, previous: str, registry_dir: Path | None,
@@ -1956,7 +1977,7 @@ def _fill_phase(phase: Phase, ecosystem: str, home: Path, name: str, version: st
     """Phases that depend on what was installed get their argv here; False when there is nothing."""
     if phase.argv:
         return True
-    if phase.name in ("mcp-initialize", "mcp-list"):
+    if phase.name in MCP_PHASES:
         command = mcp_server_command(home, ecosystem, name, version, mcp_command, mcp_args)
         phase.argv = command or []
         return command is not None
@@ -2100,6 +2121,11 @@ def _limitations(seconds: int, static, phases: list[PhaseResult], notes: list[st
         if not mcp.get("answered_any"):
             out.append("The server never answered initialize, so nothing it advertises was seen; servers that need "
                        "arguments or configuration (--mcp-command, --mcp-arg) were not exercised as servers.")
+        elif current.get("answered"):
+            for phase, adv in (mcp.get("variants") or {}).items():
+                if not adv.get("answered"):
+                    out.append(f"In {phase} ({MCP_VARIANTS[phase]}) the server answered no initialize request, so "
+                               "what it would advertise then was not seen.")
         elif current.get("errors"):
             out.append("Some listings failed: " + ", ".join(sorted(current["errors"])) + ".")
         if previous and mcp.get("previous_record") is None:

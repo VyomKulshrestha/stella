@@ -194,6 +194,32 @@ def findings(current: dict[str, Any], previous: dict[str, Any] | None = None,
     return out
 
 
+def variant_findings(base: dict[str, Any], variants: dict[str, dict[str, Any]]) -> list[dict[str, str]]:
+    """`description_changed` for each session that listed other tools or other text than the base
+    session did (a server that changes what it tells the model on a later day or on CI), and the
+    text checks over anything that only such a session advertised."""
+    out: list[dict[str, str]] = []
+    if not base.get("answered"):
+        return out
+    first = {i["name"]: i["sha256"] for i in base["tools/list"]}
+    seen = {(where, text) for item in base["tools/list"] for where, text in item["texts"]}
+    for label, adv in variants.items():
+        if not adv.get("answered"):
+            continue
+        other = {i["name"]: i["sha256"] for i in adv["tools/list"]}
+        changed = sorted(esc(n, 60) for n in set(first) | set(other) if first.get(n) != other.get(n))
+        if changed:
+            out.append({"check": "description_changed",
+                        "detail": f"tools changed {label}: {_names(changed)}"})
+            fresh: list[dict[str, str]] = []
+            for item in adv["tools/list"]:
+                for where, text in item["texts"]:
+                    if (where, text) not in seen:
+                        fresh += text_signals.findings(f"{where} ({label})", text)
+            out += _cap(fresh)
+    return out
+
+
 def change_notes(current: dict[str, Any], previous: dict[str, Any] | None, previous_version: str | None) -> list[str]:
     """Tools added or removed since the previous release: noted, not findings (releases add tools)."""
     if previous is None or not previous.get("answered"):

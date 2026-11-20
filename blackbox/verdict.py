@@ -51,7 +51,8 @@ KIND_ECOSYSTEMS = {
 }
 # phase names a detonation may list in conditions.phases (others may be added; the list is open)
 PHASES = ("install", "scripts", "load", "bins", "load-1d", "load-30d", "load-ci", "scripts-ci", "install-ci",
-          "mcp-initialize", "mcp-list", "activate", "activate-1d", "activate-30d", "activate-ci", "skill-scripts")
+          "mcp-initialize", "mcp-list", "mcp-list-1d", "mcp-list-30d", "mcp-list-ci", "activate", "activate-1d",
+          "activate-30d", "activate-ci", "skill-scripts")
 LABELS = ("observed", "inferred")
 _EXTENSION_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,99}\.[A-Za-z0-9][A-Za-z0-9._-]{0,99}")
 _GIT_NAME = re.compile(r"[a-z0-9][a-z0-9.-]{0,99}/[A-Za-z0-9._-]{1,100}/[A-Za-z0-9._-]{1,100}(?:#[A-Za-z0-9._/-]{1,300})?")

@@ -103,7 +103,7 @@
       "properties": {
         "phases": {
           "type": "array", "items": { "type": "string" },
-          "description": "The phases that ran, in order. A package: install, scripts (npm), load, bins, load-1d, load-30d, load-ci, then scripts-ci (npm) or install-ci (PyPI). An MCP server: its package's phases with mcp-initialize and mcp-list after bins. An editor extension: activate, activate-1d, activate-30d, activate-ci (install is the unpacking). An agent skill: install, skill-scripts. The list is open; later versions may add names."
+          "description": "The phases that ran, in order. A package: install, scripts (npm), load, bins, load-1d, load-30d, load-ci, then scripts-ci (npm) or install-ci (PyPI). An MCP server: its package's phases with mcp-initialize and mcp-list after bins, and mcp-list-1d, mcp-list-30d and mcp-list-ci after the shifted and CI loads. An editor extension: activate, activate-1d, activate-30d, activate-ci (install is the unpacking). An agent skill: install, skill-scripts. The list is open; later versions may add names."
         },
         "seconds": { "type": "integer", "minimum": 0 },
         "network": { "type": "string", "minLength": 1 },
