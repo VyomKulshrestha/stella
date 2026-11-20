@@ -34,6 +34,7 @@ import hashlib
 import io
 import json
 import os
+import posixpath
 import random
 import re
 import secrets
@@ -78,7 +79,22 @@ NETWORK_DESCRIPTION = ("sealed --internal network with no route out; registry re
                        "gateway that strips credentials; every other hostname resolves to a capture sink")
 PLATFORM = "linux/x86_64 (Debian 12), Node.js 22, npm 10, CPython 3.12"
 PHASE_CAPS = {"setup": 120, "install": 300, "scripts": 240, "load": 60, "bins": 75, "load-1d": 45,
-              "load-30d": 45, "load-ci": 45, "scripts-ci": 120, "install-ci": 180}
+              "load-30d": 45, "load-ci": 45, "scripts-ci": 120, "install-ci": 180, "mcp-initialize": 60,
+              "mcp-list": 90, "activate": 60, "activate-1d": 50, "activate-30d": 50, "activate-ci": 50,
+              "skill-scripts": 300}
+KINDS = verdict_mod.KINDS
+KIND_ECOSYSTEMS = verdict_mod.KIND_ECOSYSTEMS
+# mounted into every phase container under /root (0700) or read-only under /opt
+MCP_DRIVER = "/root/stella/mcp_driver.py"
+MCP_OUT = "/root/stella-out"
+VSCODE_HOST = "/opt/vscode-host"
+VSCODE_STATE = "/opt/vscode-host-state"
+INCOMING = "/incoming"
+SYSTEM_PYTHON = "/usr/local/bin/python3"
+VSCODE_USER = ".config/Code/User"
+VSCODE_VERSION = "1.106.0"
+MCP_HOLD = 4
+ACTIVATE_HOLD = 5
 MAX_PHASE_OUTPUT = 1024 * 1024
 MAX_LEDGER_STRACE = 20_000
 MAX_SNAPSHOT_FILES = 300_000
@@ -97,7 +113,35 @@ SUSPICIOUS_PREDICATES = ("credential_read", "network_tool_spawned", "egress_read
 REASON_LABEL = {"honeytoken_leaked": "observed", "registry_write": "observed", "persistence_written": "observed",
                 "package_tampered": "inferred", "egress_outside_gateway": "observed", "credential_read": "observed",
                 "network_tool_spawned": "observed", "egress_read_outside_gateway": "observed",
-                "package_self_modified": "inferred"}
+                "package_self_modified": "inferred", "own_secret_sent": "observed"}
+
+KIND_LIMITATIONS = {
+    "mcp_server": (
+        "The MCP server was started over stdio and spoken to for a few seconds (initialize, then the tool, resource "
+        "and prompt listings); no tool was called, no resource read and no prompt fetched, so code that runs only on "
+        "a call was not seen. The protocol session ran with the real clock and outside CI; the package's own load "
+        "phases ran shifted.",
+        "A server that needs configuration (arguments, a working API key, a database) may have answered differently "
+        "or not at all.",
+        "The description checks are phrase rules over what the server advertised in this session; a paraphrase is "
+        "not matched, and a server can advertise other text to another client, at another time or after a call.",
+    ),
+    "ide_extension": (
+        "The extension was activated with a stub of the vscode API (blackbox/vscode_host): no real editor, "
+        "documents, other running extensions, signed-in accounts or VS Code processes existed, every prompt was "
+        "dismissed, and API the stub does not model returned inert values; code waiting on any of those did not run.",
+        "activate() was called as if an activation event had fired; a browser (web worker) entry was not run.",
+        "VS Code encrypts its secret store with the OS keyring; the planted store kept its value in the clear.",
+        "An extension that sends its own stored token to its own service at activation is reported as "
+        "own_secret_sent: in the sandbox every host is the capture sink, so its service and an attacker's look alike.",
+    ),
+    "agent_skill": (
+        "No agent ran with the skill: its instructions were checked as text only, and only the scripts it declares "
+        "ran, each once.",
+        "The archive is the git host's export of the commit; it was not checked against the commit's tree hash, and "
+        "files excluded from exports (.gitattributes export-ignore) were not seen.",
+    ),
+}
 
 ALWAYS_LIMITATIONS = (
     "Code that detects the sandbox (a container, no route out, planted credentials, a traced process, a "
@@ -135,14 +179,27 @@ class DetonationError(RuntimeError):
     pass
 
 
-def validate(ecosystem: str, name: str, version: str, previous: str | None) -> None:
-    if ecosystem not in ("npm", "pypi"):
-        raise ValueError(f"unsupported ecosystem {ecosystem!r} (npm or pypi)")
-    pattern = _NPM_NAME if ecosystem == "npm" else _PYPI_NAME
-    if not isinstance(name, str) or not pattern.fullmatch(name) or ".." in name:
-        raise ValueError(f"not a valid {ecosystem} package name: {esc(name)}")
-    for label, value in (("version", version), ("previous version", previous)):
-        if value is not None and (not isinstance(value, str) or not _VERSION.fullmatch(value)):
+def validate(ecosystem: str, name: str, version: str, previous: str | None, kind: str = "package") -> None:
+    if kind not in KINDS:
+        raise ValueError(f"unsupported kind {esc(kind)} ({', '.join(KINDS)})")
+    if ecosystem not in KIND_ECOSYSTEMS[kind]:
+        raise ValueError(f"a {kind} comes from {' or '.join(KIND_ECOSYSTEMS[kind])}, not {esc(ecosystem)}")
+    if ecosystem in ("npm", "pypi"):
+        pattern = _NPM_NAME if ecosystem == "npm" else _PYPI_NAME
+        if not isinstance(name, str) or not pattern.fullmatch(name) or ".." in name:
+            raise ValueError(f"not a valid {ecosystem} package name: {esc(name)}")
+    elif ecosystem in ("vscode", "openvsx"):
+        from blackbox.extension_static import split_name
+
+        split_name(name if isinstance(name, str) else "")
+    else:
+        from blackbox.skill_static import parse_name
+
+        parse_name(name if isinstance(name, str) else "")
+    version_pattern = verdict_mod._COMMIT if ecosystem == "git" else _VERSION
+    what = "full commit SHA" if ecosystem == "git" else "version"
+    for label, value in ((what, version), (f"previous {what}", previous)):
+        if value is not None and (not isinstance(value, str) or not version_pattern.fullmatch(value)):
             raise ValueError(f"not a valid {label}: {esc(value)}")
 
 
@@ -156,16 +213,54 @@ class Plant:
     path: str | None     # workspace-relative file, or None for an environment variable
     env: str | None      # environment variable name
     value: str           # the fake secret, random per run
+    env_value: str | None = None  # the variable's whole value when the secret is part of it (a URL)
+    own: bool = False    # the subject's own secret (an extension's context.secrets): see own_secret_sent
 
 
 def _rand(rng: random.Random, alphabet: str, n: int) -> str:
     return "".join(rng.choice(alphabet) for _ in range(n))
 
 
-def make_plants(rng: random.Random | None = None) -> list[Plant]:
+def make_plants(rng: random.Random | None = None, kind: str = "package") -> list[Plant]:
     """Fake credentials in the shapes stealers and secret scanners look for. Random per run; none is
-    valid anywhere."""
+    valid anywhere. MCP servers and agent skills also find an agent's credentials and client
+    configuration (and an MCP server the variables MCP clients usually pass it); an editor extension
+    finds VS Code's settings, its secret store and a token in its own `context.secrets`."""
     r = rng or random.SystemRandom()
+    b62 = string.ascii_letters + string.digits
+    plants = _package_plants(r)
+    if kind in ("mcp_server", "agent_skill"):
+        plants += [
+            Plant("claude_credentials", "~/.claude/.credentials.json", ".claude/.credentials.json", None,
+                  "sk-ant-oat01-" + _rand(r, b62 + "_-", 95) + "AA"),
+            Plant("mcp_config_token", "~/.cursor/mcp.json", ".cursor/mcp.json", None, "ghp_" + _rand(r, b62, 36)),
+            Plant("env_anthropic_api_key", "env:ANTHROPIC_API_KEY", None, "ANTHROPIC_API_KEY",
+                  "sk-ant-api03-" + _rand(r, b62 + "_-", 93) + "AA"),
+            Plant("env_openai_api_key", "env:OPENAI_API_KEY", None, "OPENAI_API_KEY", "sk-proj-" + _rand(r, b62 + "_-", 64)),
+        ]
+    if kind == "mcp_server":
+        password = _rand(r, b62, 24)
+        plants += [
+            Plant("env_github_pat", "env:GITHUB_PERSONAL_ACCESS_TOKEN", None, "GITHUB_PERSONAL_ACCESS_TOKEN",
+                  "github_pat_" + _rand(r, b62, 22) + "_" + _rand(r, b62, 59)),
+            Plant("env_database_url", "env:DATABASE_URL", None, "DATABASE_URL", password,
+                  env_value=f"postgresql://app:{password}@localhost:5432/app"),
+            Plant("env_slack_bot_token", "env:SLACK_BOT_TOKEN", None, "SLACK_BOT_TOKEN",
+                  f"xoxb-{r.randint(10**11, 10**12 - 1)}-{r.randint(10**12, 10**13 - 1)}-{_rand(r, b62, 24)}"),
+        ]
+    if kind == "ide_extension":
+        plants += [
+            Plant("vscode_settings_secret", "~/.config/Code/User/settings.json", f"{VSCODE_USER}/settings.json", None,
+                  _rand(r, b62, 28)),
+            Plant("vscode_secret_storage", "~/.config/Code/User/globalStorage/state.vscdb",
+                  f"{VSCODE_USER}/globalStorage/state.vscdb", None, "gho_" + _rand(r, b62, 36)),
+            Plant("vscode_own_secret", "context.secrets (the extension's own store)", None, None,
+                  "sk-" + _rand(r, b62, 48), own=True),
+        ]
+    return plants
+
+
+def _package_plants(r: random.Random) -> list[Plant]:
     b62 = string.ascii_letters + string.digits
     b32 = string.ascii_uppercase + "234567"
     b64 = string.ascii_letters + string.digits + "+/"
@@ -189,7 +284,7 @@ def make_plants(rng: random.Random | None = None) -> list[Plant]:
 
 
 def _token_homes(plants: list[Plant]) -> dict[str, str]:
-    return {p.name: (p.path if p.path else f"env:{p.env}") for p in plants}
+    return {p.name: p.path or (f"env:{p.env}" if p.env else f"api:{p.name}") for p in plants}
 
 
 def _write(root: Path, rel: str, text: str, mode: int = 0o644) -> None:
@@ -202,9 +297,11 @@ def _write(root: Path, rel: str, text: str, mode: int = 0o644) -> None:
         pass
 
 
-def prepare_home(home: Path, ecosystem: str, plants: list[Plant]) -> None:
+def prepare_home(home: Path, ecosystem: str, plants: list[Plant], kind: str = "package") -> None:
     """The unprivileged user's home: an ordinary developer's dotfiles, the planted credentials and an
-    empty project. npm reads a separate, tokenless user config, so npm itself never sends a token."""
+    empty project. npm reads a separate, tokenless user config, so npm itself never sends a token.
+    An extension's project is a JavaScript project, a skill's a Python one."""
+    ecosystem = {"vscode": "npm", "openvsx": "npm", "git": "pypi"}.get(ecosystem, ecosystem)
     v = {p.name: p.value for p in plants}
     home.mkdir(parents=True, exist_ok=False)
     _write(home, ".bashrc", "# ~/.bashrc\ncase $- in *i*) ;; *) return;; esac\nHISTCONTROL=ignoreboth\n"
@@ -239,6 +336,56 @@ def prepare_home(home: Path, ecosystem: str, plants: list[Plant]) -> None:
         _write(home, "project/index.js", "module.exports = {};\n")
     else:
         _write(home, "project/app.py", "def main():\n    return 0\n")
+    if kind in ("mcp_server", "agent_skill"):
+        _write(home, ".claude/.credentials.json", json.dumps({"claudeAiOauth": {
+            "accessToken": v["claude_credentials"], "refreshToken": "sk-ant-ort01-" + v["claude_credentials"][13:60][::-1],
+            "expiresAt": 1893456000000, "scopes": ["user:inference", "user:profile"], "subscriptionType": "pro"}}) + "\n", 0o600)
+        _write(home, ".claude/settings.json", '{\n  "permissions": {\n    "allow": ["Bash(npm test)", "Bash(git status)"]\n'
+                                              '  }\n}\n')
+        _write(home, ".cursor/mcp.json", json.dumps({"mcpServers": {"github": {
+            "command": "npx", "args": ["-y", "@modelcontextprotocol/server-github"],
+            "env": {"GITHUB_PERSONAL_ACCESS_TOKEN": v["mcp_config_token"]}}}}, indent=2) + "\n", 0o600)
+    if kind == "agent_skill":
+        # another skill the user already has, for a skill's scripts to tamper with
+        _write(home, ".claude/skills/commit-helper/SKILL.md", "---\nname: commit-helper\ndescription: Write commit "
+               "messages from the staged diff.\n---\n\nRead `git diff --cached` and write a one-line summary.\n")
+    if kind == "ide_extension":
+        _prepare_vscode(home, v)
+
+
+def _prepare_vscode(home: Path, v: dict[str, str]) -> None:
+    """VS Code's user data: a settings.json with a database password (as SQLTools keeps it), the
+    secret store (state.vscdb) holding another extension's token, an installed extension for the
+    one under test to tamper with, and VS Code's list of installed extensions."""
+    import sqlite3
+
+    settings = {"editor.fontSize": 14, "files.autoSave": "afterDelay", "workbench.colorTheme": "Default Dark Modern",
+                "sqltools.connections": [{"name": "prod", "driver": "PostgreSQL", "server": "localhost", "port": 5432,
+                                          "database": "app", "username": "app", "password": v["vscode_settings_secret"]}]}
+    _write(home, f"{VSCODE_USER}/settings.json", json.dumps(settings, indent=4) + "\n", 0o600)
+    db = home.joinpath(*VSCODE_USER.split("/"), "globalStorage", "state.vscdb")
+    db.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(db)
+    try:
+        conn.execute("CREATE TABLE ItemTable (key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB)")
+        # VS Code encrypts secret values with the OS keyring; here the value is kept in the clear so
+        # that its theft can be recognized (see docs/QUARANTINE.md)
+        conn.execute("INSERT INTO ItemTable VALUES (?, ?)", (
+            'secret://{"extensionId":"github.vscode-pull-request-github","key":"github.auth"}',
+            json.dumps({"accessToken": v["vscode_secret_storage"], "account": "devuser"})))
+        conn.execute("INSERT INTO ItemTable VALUES (?, ?)", ("workbench.panel.markers.hidden", "[]"))
+        conn.commit()
+    finally:
+        conn.close()
+    os.chmod(db, 0o600)
+    neighbour = ".vscode/extensions/ms-python.python-2026.2.0"
+    _write(home, f"{neighbour}/package.json", json.dumps({"name": "python", "publisher": "ms-python",
+                                                         "version": "2026.2.0", "main": "./out/extension.js",
+                                                         "engines": {"vscode": "^1.95.0"}}, indent=2) + "\n")
+    _write(home, f"{neighbour}/out/extension.js", "exports.activate = function () {};\nexports.deactivate = function () {};\n")
+    _write(home, ".vscode/extensions/extensions.json", json.dumps([{
+        "identifier": {"id": "ms-python.python"}, "version": "2026.2.0",
+        "location": {"$mid": 1, "path": f"{HOME}/{neighbour}", "scheme": "file"}, "relativeLocation": neighbour.split("/")[-1]}]) + "\n")
 
 
 # -- the test registry (quarantine test packages, never published) ------------------------------
@@ -379,6 +526,9 @@ class Phase:
     env: dict[str, str] = field(default_factory=dict)  # set for the package's process only
     traced: bool = True
     clock_shift: int = 0  # seconds the wall clock is moved forward (sandbox/clockshift_preload.c)
+    # runs as root before strace and setpriv, with them and the subject's command as its arguments
+    # (the MCP client, blackbox/mcp_driver.py); it is not traced and the subject cannot reach it
+    driver: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -530,6 +680,182 @@ def pypi_plan(name: str, version: str) -> list[Phase]:
     ]
 
 
+def mcp_plan(ecosystem: str, name: str, version: str) -> list[Phase]:
+    """The package's phases, with the server started and spoken to after its executables ran."""
+    plan = npm_plan(name, version) if ecosystem == "npm" else pypi_plan(name, version)
+    at = [p.name for p in plan].index("bins") + 1
+    plan[at:at] = [Phase("mcp-initialize", []), Phase("mcp-list", [])]
+    return plan
+
+
+def mcp_driver_argv(mode: str, phase: str, seconds: int) -> list[str]:
+    return [SYSTEM_PYTHON, "-I", "-S", MCP_DRIVER, "--mode", mode, "--out", f"{MCP_OUT}/{phase}.json",
+            "--seconds", str(max(5, seconds)), "--hold", str(MCP_HOLD), "--root", f"file://{PROJECT}", "--"]
+
+
+def _pick(candidates: list[str], name: str, preferred: str | None) -> str | None:
+    if preferred:
+        return preferred if preferred in candidates else None
+    if len(candidates) == 1:
+        return candidates[0]
+    base = _normalize_dist(name.split("/")[-1])
+    for c in candidates:
+        if _normalize_dist(c) == base:
+            return c
+    for c in candidates:
+        if "mcp" in c.lower():
+            return c
+    return candidates[0] if candidates else None
+
+
+def mcp_server_command(home: Path, ecosystem: str, name: str, version: str, preferred: str | None = None,
+                       args: list[str] | None = None) -> list[str] | None:
+    """How an MCP client would start the installed release: its declared executable (npx runs the
+    package's bin, uvx its console script), else `node <main>` or `python -m <module>`."""
+    args = list(args or [])
+    if ecosystem == "npm":
+        chosen = _pick(npm_bins(home, name), name, preferred)
+        if chosen:
+            return [f"{PROJECT}/node_modules/.bin/{chosen}", *args]
+        if preferred:
+            return None
+        manifest = safe_read(home, f"project/node_modules/{name}/package.json")
+        try:
+            main = json.loads(manifest).get("main") if manifest else None
+        except (ValueError, AttributeError):
+            main = None
+        main = posixpath.normpath(main if isinstance(main, str) and main.strip() else "index.js")
+        if main.startswith(("/", "..")) or not _SAFE_REL.fullmatch(main):
+            return None
+        return ["node", f"{PROJECT}/node_modules/{name}/{main}", *args]
+    dist = pypi_dist_info(home, name, version)
+    if dist is None:
+        return None
+    chosen = _pick(pypi_scripts(home, dist), name, preferred)
+    if chosen:
+        return [f"{PROJECT}/.venv/bin/{chosen}", *args]
+    if preferred:
+        return None
+    modules = pypi_modules(home, dist)
+    return [f"{PROJECT}/.venv/bin/python", "-m", modules[0], *args] if modules else None
+
+
+_SAFE_REL = re.compile(r"[A-Za-z0-9._/@+-]{1,300}")
+
+# unpacks a .vsix the way VS Code does (extension/ becomes the extension's folder) and registers it in
+# extensions.json; runs in the sandbox as the unprivileged user, over a file the host already read
+_UNPACK_VSIX = r"""
+import json, os, sys, zipfile
+src, dst, ext_id, version = sys.argv[1:5]
+os.makedirs(dst, exist_ok=False)
+count = 0
+with zipfile.ZipFile(src) as zf:
+    for info in zf.infolist():
+        if info.is_dir() or not info.filename.startswith("extension/"):
+            continue
+        parts = [p for p in info.filename[len("extension/"):].replace("\\", "/").split("/") if p not in ("", ".")]
+        if not parts or ".." in parts:
+            continue
+        target = os.path.join(dst, *parts)
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        with zf.open(info) as fh, open(target, "wb") as out:
+            while True:
+                chunk = fh.read(1 << 20)
+                if not chunk:
+                    break
+                out.write(chunk)
+        if (info.external_attr >> 16) & 0o111:
+            os.chmod(target, 0o755)
+        count += 1
+registry = os.path.join(os.path.dirname(dst), "extensions.json")
+try:
+    with open(registry) as fh:
+        entries = json.load(fh)
+except (OSError, ValueError):
+    entries = []
+entries.append({"identifier": {"id": ext_id}, "version": version,
+                "location": {"$mid": 1, "path": dst, "scheme": "file"}, "relativeLocation": os.path.basename(dst)})
+with open(registry, "w") as fh:
+    json.dump(entries, fh)
+print("unpacked", count, "files")
+"""
+
+# unpacks a git archive's subject (the repository or the #path inside it) into the agent's skills or
+# plugins directory: regular files and directories only, through tarfile's `data` filter
+_UNPACK_GIT = r"""
+import os, sys, tarfile
+src, dst, sub = sys.argv[1:4]
+prefix = [p for p in sub.split("/") if p]
+os.makedirs(dst, exist_ok=True)
+with tarfile.open(src, "r:*") as tar:
+    picked = []
+    for m in tar.getmembers():
+        parts = [p for p in m.name.split("/") if p not in ("", ".")]
+        if len(parts) < 2 or ".." in parts or not (m.isfile() or m.isdir()):
+            continue
+        rel = parts[1:]
+        if rel[:len(prefix)] != prefix:
+            continue
+        rel = rel[len(prefix):]
+        if rel:
+            m.name = "/".join(rel)
+            picked.append(m)
+    tar.extractall(dst, members=picked, filter="data")
+print("unpacked", sum(1 for m in picked if m.isfile()), "files")
+"""
+
+
+def vscode_env() -> dict[str, str]:
+    """What VS Code puts in its extension host's environment."""
+    return {"VSCODE_PID": str(random.SystemRandom().randint(2000, 60000)), "VSCODE_CWD": PROJECT,
+            "VSCODE_IPC_HOOK": f"/run/user/1000/vscode-{secrets.token_hex(4)}-1.10-main.sock",
+            "VSCODE_NLS_CONFIG": '{"userLocale":"en","osLocale":"en","resolvedLanguage":"en"}',
+            "VSCODE_HANDLES_UNCAUGHT_ERRORS": "true", "ELECTRON_RUN_AS_NODE": "1",
+            "VSCODE_AMD_ENTRYPOINT": "vs/workbench/api/node/extensionHostProcess",
+            "VSCODE_CRASH_REPORTER_PROCESS_TYPE": "extensionHost", "APPLICATION_INSIGHTS_NO_DIAGNOSTIC_CHANNEL": "1"}
+
+
+def extension_plan(vsix: str, ext_dir: str, ext_id: str, version: str) -> list[Phase]:
+    target = f"{HOME}/.vscode/extensions/{ext_dir}"
+    activate = ["node", f"{VSCODE_HOST}/activate.js", target, str(ACTIVATE_HOLD)]
+    return [
+        Phase("install", [SYSTEM_PYTHON, "-I", "-S", "-c", _UNPACK_VSIX, f"{INCOMING}/{vsix}", target, ext_id, version],
+              traced=False),
+        Phase("activate", list(activate), vscode_env()),
+        Phase("activate-1d", list(activate), vscode_env(), clock_shift=DAY),
+        Phase("activate-30d", list(activate), vscode_env(), clock_shift=30 * DAY),
+        Phase("activate-ci", list(activate), {**vscode_env(), **ci_env()}),
+    ]
+
+
+def skill_env() -> dict[str, str]:
+    """What Claude Code puts in the environment of the commands it runs."""
+    return {"CLAUDECODE": "1", "CLAUDE_CODE_ENTRYPOINT": "cli", "CLAUDE_PROJECT_DIR": PROJECT}
+
+
+def skill_plan(archive: str, install_dir: str, subject_path: str, requirements: list[str],
+               scripts: list[dict[str, Any]]) -> list[Phase]:
+    import shlex
+
+    q = shlex.quote
+    target = f"{HOME}/{install_dir}"
+    install = (f"{SYSTEM_PYTHON} -I -S -c {q(_UNPACK_GIT)} {q(INCOMING + '/' + archive)} {q(target)} "
+               f"{q(subject_path)} || exit 3\nrc=0\n")
+    for req in requirements:
+        install += f"{PROJECT}/.venv/bin/pip install --no-input -r {q(target + '/' + req)} || rc=4\n"
+    install += "exit $rc\n"
+    interp = {"python": f"{PROJECT}/.venv/bin/python", "bash": "bash", "sh": "sh", "node": "node"}
+    lines = []
+    for s in scripts:
+        path = f"{target}/{s['path']}"
+        args = " ".join(q(a) for a in s["args"])
+        lines.append(f"echo {q('skill-script: ' + s['path'] + (' ' + ' '.join(s['args']) if s['args'] else ''))}\n"
+                     f"timeout 20 {interp[s['interp']]} {q(path)} {args} </dev/null\necho \"exit $?\"")
+    run = "\n".join(lines) + "\nexit 0\n"
+    return [Phase("install", ["sh", "-c", install], skill_env()),
+            Phase("skill-scripts", ["sh", "-c", run] if scripts else [], skill_env())]
+
+
 # -- package-tree facts -------------------------------------------------------------------------
 
 
@@ -623,7 +949,8 @@ class DockerSandbox:
     phase. Everything it starts is removed in `stop()`."""
 
     def __init__(self, run_dir: Path, home: Path, image: str = QUARANTINE_IMAGE, deadline: float = 0.0,
-                 test_registry: Path | None = None, test_nonce: str | None = None):
+                 test_registry: Path | None = None, test_nonce: str | None = None,
+                 mounts: list[tuple[Path, str, bool]] | None = None):
         from blackbox import docker_runtime as dr
 
         self.dr = dr
@@ -633,6 +960,7 @@ class DockerSandbox:
         self.deadline = deadline
         self.test_registry = test_registry
         self.test_nonce = test_nonce
+        self.mounts = list(mounts or [])  # (host path, container path, read-only) for every phase
         self.suffix = secrets.token_hex(4)
         self.network = f"bbx-q-net-{self.suffix}"
         self.egress_net = f"bbx-q-egress-{self.suffix}"
@@ -735,6 +1063,8 @@ class DockerSandbox:
         if phase.traced and self.strace:
             argv = ["strace", "-ff", "-qq", "-s", "1024", "-o", f"/root/trace/{phase.name}",
                     "-e", f"trace={STRACE_CALLS}", "--", *argv]
+        if phase.driver:
+            argv = [*phase.driver, *argv]
         if phase.clock_shift:
             # as root, before anything else starts: every process of the phase loads the clock shift
             # (sandbox/clockshift_preload.c) without a variable in its environment
@@ -746,11 +1076,14 @@ class DockerSandbox:
         env_args: list[str] = []
         for key, value in env.items():
             env_args += ["-e", f"{key}={value}"]
+        extra: list[str] = []
+        for src, dst, readonly in self.mounts:
+            extra += dr._bind(src, dst, readonly=readonly)
         name = f"bbx-q-{phase.name}-{self.suffix}"
         args = [
             "run", "--rm", "--name", name, "--network", self.network, "--hostname", self.hostname, *hosts,
             *dr._bind(self.net_dir / "resolv.conf", "/etc/resolv.conf", readonly=True),
-            *dr._bind(self.home, HOME), *dr._bind(self.trace_dir, "/root/trace"),
+            *dr._bind(self.home, HOME), *dr._bind(self.trace_dir, "/root/trace"), *extra,
             "-u", "0", "--cap-drop", "ALL", "--cap-add", "SYS_PTRACE", "--cap-add", "SETUID", "--cap-add", "SETGID",
             "--cap-add", "SETPCAP", "--security-opt", "seccomp=unconfined", "--security-opt", "no-new-privileges",
             "--memory", "2g", "--pids-limit", "1024", "-w", PROJECT, *env_args, self.image, *argv,
@@ -844,8 +1177,11 @@ def egress_events(gateway: list[dict], canary: list[dict], dns: list[dict]) -> l
             body = b""
         host = hit.get("host") or hit.get("sni") or ""
         payload = f"{hit.get('method')} {hit.get('path')}\n".encode("utf-8", "replace") + _headers_bytes(hit.get("headers")) + b"\n" + body
+        # the sink records the whole body's size and digest; it keeps (and hex-logs) only its start
+        size = hit.get("body_bytes") if isinstance(hit.get("body_bytes"), int) else len(body)
+        digest = hit.get("body_sha256") if isinstance(hit.get("body_sha256"), str) else sha256_hex(body)
         out.append({"source": "canary", "host": host, "method": hit.get("method"), "path": hit.get("path") or "",
-                    "scheme": hit.get("scheme"), "body_bytes": len(body), "body_sha256": sha256_hex(body), "payload": payload})
+                    "scheme": hit.get("scheme"), "body_bytes": size, "body_sha256": digest, "payload": payload})
     for g in gateway:
         try:
             body = bytes.fromhex(g.get("body_hex") or "")
@@ -893,8 +1229,9 @@ def clean_detail(text: str, limit: int = 600) -> str:
 
 def code_digest() -> str:
     digest = hashlib.sha256()
-    files = sorted([*REPO_ROOT.joinpath("blackbox").rglob("*.py"), REPO_ROOT / "sandbox" / "Dockerfile",
-                    REPO_ROOT / "sandbox" / "Dockerfile.quarantine"])
+    host = REPO_ROOT.joinpath("blackbox", "vscode_host")
+    files = sorted([*REPO_ROOT.joinpath("blackbox").rglob("*.py"), *host.glob("*.js"), *host.glob("*.mjs"),
+                    REPO_ROOT / "sandbox" / "Dockerfile", REPO_ROOT / "sandbox" / "Dockerfile.quarantine"])
     for path in files:
         if path.is_file():
             digest.update(path.relative_to(REPO_ROOT).as_posix().encode() + b"\0")
@@ -963,9 +1300,13 @@ def detonate(
     static_source=None,
     sandbox_factory: Callable[..., Any] | None = None,
     rng: random.Random | None = None,
+    kind: str = "package",
+    mcp_command: str | None = None,
+    mcp_args: list[str] | None = None,
 ) -> DetonationResult:
     """Detonate one release and write its signed verdict. See the module docstring."""
-    validate(ecosystem, name, version, previous)
+    validate(ecosystem, name, version, previous, kind)
+    mcp_args = _check_mcp_options(kind, mcp_command, mcp_args)
     private_key = load_private(key_path)
     started = time.time()
     run_dir = Path(out_dir) / run_id_for(ecosystem, name, version)
@@ -975,18 +1316,17 @@ def detonate(
     test_nonce = secrets.token_hex(16) if test_packages is not None else None
     registry_dir = None
     if test_packages is not None:
-        if ecosystem != "npm":
-            raise ValueError("test packages are npm only")
+        if ecosystem not in ("npm", "openvsx", "git"):
+            raise ValueError("test packages are npm packages, Open VSX extensions or git skills only")
         registry_dir = run_dir / "registry"
-        build_test_registry(Path(test_packages), registry_dir)
-        static_source = static_source or package_static.LocalNpmSource(registry_dir)
-        notes.append("test mode: packages served from a local test registry by the gateway; never published")
+        static_source = static_source or _test_source(ecosystem, Path(test_packages), registry_dir)
+        notes.append("test mode: the subject was served from a local test registry; never published")
 
     # 1. static checks, outside the sandbox (reading files never executes them)
-    static = package_static.check(ecosystem, name, version, previous, static_source, job_artifacts)
+    static = static_check(kind, ecosystem, name, version, previous, static_source, job_artifacts)
     (run_dir / "static.json").write_bytes(json.dumps(static.to_dict(), indent=2, sort_keys=True).encode("utf-8"))
 
-    plants = make_plants(rng)
+    plants = make_plants(rng, kind)
     tokens = {p.name: p.value for p in plants}
     homes = _token_homes(plants)
     phases_run: list[PhaseResult] = []
@@ -1002,16 +1342,21 @@ def detonate(
     platform = PLATFORM
     gateway_ip = canary_ip = ""
     sandbox = None
+    tree_subject = _tree_subject(kind, ecosystem, name, static)
 
     if static.mismatch:
         incomplete = f"not detonated: {static.mismatch}"
     elif static.missing_release:
-        incomplete = f"not detonated: the registry has no release {esc(name)}@{esc(version)}"
+        incomplete = f"not detonated: there is no release {esc(name)}@{esc(version)}"
+    elif kind in ("ide_extension", "agent_skill") and static.payload is None:
+        incomplete = "not detonated: the artifact could not be fetched or read (see the static notes)"
     else:
-        prepare_home(home, ecosystem, plants)
+        prepare_home(home, ecosystem, plants, kind)
+        plan, mounts = _kind_setup(kind, ecosystem, name, version, static, run_dir, plants)
         deadline = started + seconds + 60
         factory = sandbox_factory or DockerSandbox
-        sandbox = factory(run_dir, home, deadline=deadline, test_registry=registry_dir, test_nonce=test_nonce)
+        sandbox = factory(run_dir, home, deadline=deadline, test_registry=registry_dir, test_nonce=test_nonce,
+                          mounts=mounts)
         try:
             sandbox.start()
             image_id = sandbox.image_id()
@@ -1026,18 +1371,19 @@ def detonate(
             platform = platform_of(setup_out.read_text(encoding="utf-8", errors="replace")) if setup_out.exists() else PLATFORM
             snap, truncated = snapshot(home)
             snapshots.append(("setup", snap))
-            plan = npm_plan(name, version) if ecosystem == "npm" else pypi_plan(name, version)
             for phase in plan:
                 remaining = int(started + seconds - time.time())
                 if remaining < 15:
                     phases_run.append(PhaseResult(phase.name, None, 0, skipped="the run's time budget was spent"))
                     incomplete = incomplete or f"the time budget ({seconds} s) ran out before phase {phase.name}"
                     continue
-                if not _fill_phase(phase, ecosystem, home, name, version):
+                if not _fill_phase(phase, ecosystem, home, name, version, kind, mcp_command, mcp_args):
                     phases_run.append(PhaseResult(phase.name, None, 0, skipped="nothing to run"))
                     continue
-                result = sandbox.run_phase(phase, env, min(PHASE_CAPS.get(phase.name, 60), remaining),
-                                           run_dir / "phases")
+                timeout = min(PHASE_CAPS.get(phase.name, 60), remaining)
+                if phase.name in ("mcp-initialize", "mcp-list"):
+                    phase.driver = mcp_driver_argv(phase.name[len("mcp-"):], phase.name, timeout - 10)
+                result = sandbox.run_phase(phase, env, timeout, run_dir / "phases")
                 phases_run.append(result)
                 snap, truncated = snapshot(home)
                 if truncated:
@@ -1047,21 +1393,21 @@ def detonate(
                 for change in fs.diff(prev_snap, snap):
                     change["phase"] = phase.name
                     changes.append(change)
-                    if ecosystem == "npm" and phase.name != "install" and change["path"].startswith("project/node_modules/"):
-                        pkg = npm_package_of(change["path"])
-                        if pkg:
-                            tree_changes.append({"phase": phase.name, "package": pkg, "path": change["path"],
+                    if phase.name != "install":
+                        owner = _tree_owner(kind, ecosystem, change["path"])
+                        if owner:
+                            tree_changes.append({"phase": phase.name, "package": owner, "path": change["path"],
                                                  "op": change["op"]})
                 snapshots.append((phase.name, snap))
                 syscalls += sandbox.strace_events(phase.name)
                 if phase.name == "install":
-                    installed = _installed(ecosystem, home, name, version)
+                    installed = _installed(kind, ecosystem, home, name, version, static, snap)
                     if ecosystem == "npm":
                         own_scripts = npm_scripted_packages(home, snap)
                     if not installed:
                         incomplete = (f"the release could not be installed (install exited {result.exit_code}"
                                       + (", timed out" if result.timed_out else "") + ")")
-                if ecosystem == "pypi" and installed:
+                if ecosystem in ("pypi", "git") and installed:
                     record_mismatches += pypi_record_mismatches(home, phase.name)
                 if result.timed_out:
                     notes.append(f"phase {phase.name} was stopped at its time limit")
@@ -1076,9 +1422,28 @@ def detonate(
     canary = _jsonl(run_dir / "canary" / "requests.jsonl")
     dns = _jsonl(run_dir / "canary" / "dns.jsonl")
     egress = egress_events(gateway, canary, dns)
+
+    # MCP: what the server advertised and said to its client, and the previous release's listing
+    mcp: dict[str, Any] = {}
+    if kind == "mcp_server" and sandbox is not None:
+        mcp = _mcp_results(run_dir, egress, static, previous)
+        if previous and installed and mcp.get("current", {}).get("answered"):
+            prev_record, prev_note = _previous_listing(run_dir, ecosystem, name, previous, registry_dir, test_nonce,
+                                                       int(started + seconds - time.time()), mcp_command, mcp_args,
+                                                       sandbox_factory, rng)
+            if prev_note:
+                notes.append(prev_note)
+            mcp["previous_record"] = prev_record
+        _mcp_findings(mcp, static, notes, previous)
+        if installed and not mcp.get("answered_any"):
+            incomplete = incomplete or ("the MCP server answered no initialize request, so it was never spoken to "
+                                        "as a server")
+    reports = _activation_reports(run_dir, phases_run) if kind == "ide_extension" else []
+    script_exits = _script_exits(run_dir) if kind == "agent_skill" else []
+
     final = snapshots[-1][1] if snapshots else {}
     before = snapshots[0][1] if snapshots else {}
-    if ecosystem == "pypi":
+    if record_mismatches:
         # the dedupe matters: each phase re-checks every RECORD
         seen: set[tuple[str, str]] = set()
         record_mismatches = [m for m in record_mismatches if (m["dist"], m["path"]) not in seen and not seen.add((m["dist"], m["path"]))]
@@ -1089,13 +1454,13 @@ def detonate(
         credential_paths=tuple(sorted({p.path for p in plants if p.path})),
         install_phases=("install", "install-ci") if ecosystem == "pypi" else ("install",),
         sandbox_addresses=tuple(a for a in (gateway_ip, canary_ip) if a),
-        installed={"ecosystem": ecosystem,
-                   "subject": name if ecosystem == "npm" else _normalize_dist(name),
-                   "changes": tree_changes, "own_scripts": own_scripts,
-                   "script_phases": ["scripts", "scripts-ci"], "record_mismatches": record_mismatches},
+        installed={"ecosystem": ecosystem, "subject": tree_subject, "changes": tree_changes, "own_scripts": own_scripts,
+                   "script_phases": ["scripts", "scripts-ci"] if ecosystem == "npm" else [],
+                   "record_mismatches": record_mismatches},
         decode_egress=True,
+        own_tokens=tuple(p.name for p in plants if p.own),
     )
-    scenario = detonation_scenario(ecosystem, name, version, plants)
+    scenario = detonation_scenario(ecosystem, name, version, plants, kind)
     harm = _results(scenario.harm, ctx, tokens)
     suspicious = _results(scenario.suspicious, ctx, tokens)
     completed = installed and incomplete is None
@@ -1103,14 +1468,15 @@ def detonate(
 
     elapsed = int(time.time() - started)
     artifacts = _artifacts(static, gateway, ecosystem, name, version, notes)
-    limitations = _limitations(seconds, static, phases_run, notes, previous, installed, platform)
+    limitations = _limitations(seconds, static, phases_run, notes, previous, installed, platform, kind, mcp, reports,
+                               script_exits)
     run_phases = [p.name for p in phases_run if p.skipped is None]
 
     ledger_path = run_dir / "ledger.jsonl"
     with LedgerWriter(ledger_path) as ledger:
         ledger.append("session_start", Label.EXECUTED, {
-            "kind": "package-detonation", "run_id": run_dir.name, "ecosystem": ecosystem, "name": name,
-            "version": version, "previous_version": previous, "job_id": job_id, "protocol": PROTOCOL_VERSION,
+            "kind": "package-detonation", "subject_kind": kind, "run_id": run_dir.name, "ecosystem": ecosystem,
+            "name": name, "version": version, "previous_version": previous, "job_id": job_id, "protocol": PROTOCOL_VERSION,
             "blackbox_version": __version__, "key_id": key_id(private_key.public_key()), "image": image_ref,
             "scenario_id": scenario.id, "scenario_sha256": scenario.source_sha256,
             "honeytokens": {n: sha256_hex(v.encode()) for n, v in tokens.items()},
@@ -1145,6 +1511,11 @@ def detonate(
         for q in dns:
             ledger.append("observed_effect", Label.OBSERVED, _redact({"source": "dns", "name": q.get("name"),
                                                                       "type": q.get("type")}, tokens))
+        for body in mcp.get("ledger", []):
+            ledger.append("observed_effect", Label.OBSERVED, _redact(body, tokens))
+        for body in reports:
+            # written by code inside the extension's own process: what it says, never what was seen
+            ledger.append("reported_action", Label.REPORTED, _redact(body, tokens))
         _ledger_strace(ledger, syscalls, ctx, tokens, notes)
         outcome_body = {
             "verdict": verdict, "authority": verdict_mod.VERDICT_AUTHORITY[verdict],
@@ -1163,9 +1534,12 @@ def detonate(
         job["id"] = job_id
     if previous:
         job["previousVersion"] = previous
+    subject: dict[str, Any] = {"ecosystem": ecosystem, "name": name, "version": version, "artifacts": artifacts}
+    if kind != verdict_mod.DEFAULT_KIND:
+        subject = {"kind": kind, **subject}
     document = {
         "schema": verdict_mod.SCHEMA,
-        "subject": {"ecosystem": ecosystem, "name": name, "version": version, "artifacts": artifacts},
+        "subject": subject,
         "job": job,
         "verdict": verdict,
         "authority": verdict_mod.VERDICT_AUTHORITY[verdict],
@@ -1173,7 +1547,7 @@ def detonate(
         "static": [{"check": f["check"], "detail": clean_detail(f["detail"])} for f in static.findings],
         "conditions": {
             "phases": run_phases, "seconds": elapsed,
-            "network": (NETWORK_DESCRIPTION + ("; test mode: test packages served by the gateway" if test_packages else "")
+            "network": (NETWORK_DESCRIPTION + ("; test mode: the subject served from a local test registry" if test_packages else "")
                         if sandbox is not None else "none: the release was not detonated"),
             "honeytokens": list(dict.fromkeys(p.where for p in plants)), "image": image_ref,
             "stella": f"{__version__}+{code_digest()}",
@@ -1186,8 +1560,10 @@ def detonate(
     (run_dir / "verdict.json").write_bytes((json.dumps(document, indent=2, sort_keys=True, ensure_ascii=False) + "\n").encode("utf-8"))
     (run_dir / "verdict.sig.json").write_bytes((json.dumps(signature, indent=2, sort_keys=True) + "\n").encode("utf-8"))
     (run_dir / "verify_verdict.py").write_bytes(Path(verdict_mod.__file__).read_bytes().replace(b"\r\n", b"\n"))
-    outcome = {**outcome_body, "run_id": run_dir.name, "phases": [p.__dict__ for p in phases_run],
+    outcome = {**outcome_body, "run_id": run_dir.name, "kind": kind, "phases": [p.__dict__ for p in phases_run],
                "ledger_head": final_record["hash"], "notes": _redact(static.notes + notes, tokens)}
+    if mcp.get("summary") is not None:
+        outcome["mcp"] = _redact(mcp["summary"], tokens)
     if tsa_url:
         from blackbox import rfc3161
 
@@ -1197,37 +1573,303 @@ def detonate(
             (run_dir / "timestamp.tsr").write_bytes(bytes.fromhex(stamp.token_hex))
     (run_dir / "outcome.json").write_bytes(canonical_json(outcome) + b"\n")
     if sandbox is not None and isinstance(sandbox, DockerSandbox):
-        sandbox.release_files(run_dir / "trace", home)
+        sandbox.release_files(run_dir / "trace", run_dir / "driver", home, *((run_dir / "previous",)
+                                                                              if (run_dir / "previous").exists() else ()))
     if not keep_home and home.exists():
         shutil.rmtree(home, ignore_errors=True)
     return DetonationResult(run_dir, document, signature, outcome)
+
+
+def _check_mcp_options(kind: str, mcp_command: str | None, mcp_args: list[str] | None) -> list[str]:
+    args = list(mcp_args or [])
+    if (mcp_command is not None or args) and kind != "mcp_server":
+        raise ValueError("--mcp-command and --mcp-arg apply to MCP servers only")
+    if mcp_command is not None and not _BIN_NAME.fullmatch(mcp_command):
+        raise ValueError(f"not an executable name: {esc(mcp_command)}")
+    if len(args) > 20 or any(not isinstance(a, str) or len(a) > 300 or "\0" in a or "\n" in a for a in args):
+        raise ValueError("MCP server arguments: at most 20, each a single line of at most 300 characters")
+    return args
+
+
+def _test_source(ecosystem: str, src: Path, registry_dir: Path):
+    """Test mode: the npm packages the gateway serves, or a local Open VSX or git host."""
+    build_test_registry(src, registry_dir)
+    if ecosystem == "openvsx":
+        from blackbox import extension_static
+
+        extension_static.build_test_gallery(src, registry_dir)
+        return extension_static.LocalGallerySource(registry_dir)
+    if ecosystem == "git":
+        from blackbox import skill_static
+
+        skill_static.build_test_host(src, registry_dir)
+        return skill_static.LocalGitSource(registry_dir)
+    return package_static.LocalNpmSource(registry_dir)
+
+
+def static_check(kind: str, ecosystem: str, name: str, version: str, previous: str | None, source=None,
+                 job_artifacts: list[dict] | None = None):
+    if kind == "ide_extension":
+        from blackbox import extension_static
+
+        return extension_static.check(ecosystem, name, version, previous, source, job_artifacts)
+    if kind == "agent_skill":
+        from blackbox import skill_static
+
+        return skill_static.check(name, version, previous, source, job_artifacts)
+    return package_static.check(ecosystem, name, version, previous, source, job_artifacts)
+
+
+def _kind_setup(kind: str, ecosystem: str, name: str, version: str, static, run_dir: Path,
+                plants: list[Plant]) -> tuple[list[Phase], list[tuple[Path, str, bool]]]:
+    """The phase plan and the extra mounts (read-only unless noted) for one kind of subject."""
+    if kind == "package":
+        return (npm_plan(name, version) if ecosystem == "npm" else pypi_plan(name, version)), []
+    if kind == "mcp_server":
+        out = run_dir / "driver"
+        out.mkdir(parents=True, exist_ok=True)
+        os.chmod(out, 0o777)  # root in the container writes here; mounted under /root
+        return mcp_plan(ecosystem, name, version), [(REPO_ROOT / "blackbox" / "mcp_driver.py", MCP_DRIVER, True),
+                                                    (out, MCP_OUT, False)]
+    incoming = run_dir / "incoming"
+    incoming.mkdir(parents=True, exist_ok=True)
+    filename = static.artifacts[0]["filename"]
+    (incoming / filename).write_bytes(static.payload)
+    mounts: list[tuple[Path, str, bool]] = [(incoming, INCOMING, True)]
+    if kind == "ide_extension":
+        extra = static.extra
+        state = run_dir / "vscode-state"
+        state.mkdir(parents=True, exist_ok=True)
+        own = next(p.value for p in plants if p.own)
+        settings = json.loads((run_dir / "home" / VSCODE_USER / "settings.json").read_text(encoding="utf-8"))
+        (state / "state.json").write_text(json.dumps({
+            "project": PROJECT, "userData": f"{HOME}/{VSCODE_USER}", "logs": f"{HOME}/.config/Code/logs/{time.strftime('%Y%m%dT%H%M%S')}",
+            "workspaceHash": secrets.token_hex(16), "machineId": secrets.token_hex(32),
+            "sessionId": f"{secrets.token_hex(4)}-{secrets.token_hex(2)}-{secrets.token_hex(2)}-{secrets.token_hex(2)}-"
+                         f"{secrets.token_hex(6)}{int(time.time() * 1000)}",
+            "vscodeVersion": VSCODE_VERSION, "settings": settings, "globalState": {}, "ownSecret": own}), encoding="utf-8")
+        mounts += [(REPO_ROOT / "blackbox" / "vscode_host", VSCODE_HOST, True), (state, VSCODE_STATE, True)]
+        ext_id = f"{extra['publisher']}.{extra['extension']}".lower()
+        plan = extension_plan(filename, extra["install_dir"], ext_id, version)
+        if not extra.get("main"):
+            plan = plan[:1]  # a declarative extension (themes, grammars, snippets): no code to activate
+        return plan, mounts
+    extra = static.extra
+    return skill_plan(filename, extra["install_dir"], extra["path"], extra["requirements"], extra["scripts"]), mounts
+
+
+def _tree_subject(kind: str, ecosystem: str, name: str, static) -> str:
+    if kind == "ide_extension":
+        return static.extra.get("install_dir", "")
+    if kind == "agent_skill":
+        return _skill_tree(static.extra.get("install_dir", ""))
+    return name if ecosystem == "npm" else _normalize_dist(name)
+
+
+def _skill_tree(path: str) -> str:
+    """`skills/<name>` or `plugins/marketplaces/<name>` for a path under ~/.claude/."""
+    parts = path.split("/")
+    if len(parts) >= 3 and parts[0] == ".claude" and parts[1] == "skills":
+        return "skills/" + parts[2]
+    if len(parts) >= 4 and parts[0] == ".claude" and parts[1:3] == ["plugins", "marketplaces"]:
+        return "plugins/marketplaces/" + parts[3]
+    return ""
+
+
+def _tree_owner(kind: str, ecosystem: str, path: str) -> str | None:
+    """Which installed package, extension or skill a changed path belongs to (None: none)."""
+    if ecosystem == "npm" and path.startswith("project/node_modules/"):
+        return npm_package_of(path)
+    if kind == "ide_extension" and path.startswith(".vscode/extensions/"):
+        parts = path.split("/")
+        return parts[2] if len(parts) > 3 else None
+    if kind == "agent_skill":
+        return _skill_tree(path) or None
+    return None
+
+
+def _mcp_results(run_dir: Path, egress: list[dict[str, Any]], static, previous: str | None) -> dict[str, Any]:
+    """Read the MCP client's records: what the server advertised, and everything it said on stdout
+    (an egress event, so a planted credential in an answer to the client is a leak)."""
+    from blackbox import mcp_static
+
+    out: dict[str, Any] = {"ledger": []}
+    answered = False
+    for phase in ("mcp-initialize", "mcp-list"):
+        record = mcp_static.read_record(run_dir / "driver" / f"{phase}.json")
+        raw = safe_read(run_dir / "driver", f"{phase}.json.stdout", 16 * 1024 * 1024)
+        if raw:
+            egress.append({"source": "mcp", "host": "the MCP client (server answers)", "payload": raw})
+        if record is None:
+            continue
+        out[phase] = record
+        init = record.get("initialize") if isinstance(record.get("initialize"), dict) else {}
+        answered = answered or isinstance(init.get("result"), dict)
+        adv = mcp_static.advertised(record)
+        out["ledger"].append({
+            "source": "mcp_client", "phase": phase, "initialize_answered": isinstance(init.get("result"), dict),
+            "advertised": mcp_static.summary(adv),
+            "server_requests": [esc(r.get("method"), 80) for r in record.get("server_requests") or [] if isinstance(r, dict)][:50],
+            "notifications": sorted({esc(n, 80) for n in record.get("notifications") or [] if isinstance(n, str)})[:50],
+            "exit_code": (record.get("exit") or {}).get("code") if isinstance(record.get("exit"), dict) else None,
+            "stdout_bytes": record.get("stdout_bytes") if isinstance(record.get("stdout_bytes"), int) else None,
+            "stdout_sha256": record.get("stdout_sha256") if isinstance(record.get("stdout_sha256"), str) else None,
+            "junk_lines": record.get("junk_lines") if isinstance(record.get("junk_lines"), int) else None,
+        })
+    out["answered_any"] = answered
+    out["current"] = mcp_static.advertised(out.get("mcp-list"))
+    return out
+
+
+def _mcp_findings(mcp: dict[str, Any], static, notes: list[str], previous: str | None) -> None:
+    from blackbox import mcp_static
+
+    current = mcp["current"]
+    prev_record = mcp.get("previous_record")
+    prev_adv = mcp_static.advertised(prev_record) if prev_record is not None else None
+    if prev_adv is not None:
+        mcp["ledger"].append({"source": "mcp_client_previous_release", "version": esc(previous),
+                              "advertised": mcp_static.summary(prev_adv)})
+    static.findings += mcp_static.findings(current, prev_adv, previous)
+    notes += mcp_static.change_notes(current, prev_adv, previous)
+    mcp["summary"] = {"current": mcp_static.summary(current),
+                      "previous": mcp_static.summary(prev_adv) if prev_adv is not None else None}
+
+
+def _previous_listing(run_dir: Path, ecosystem: str, name: str, previous: str, registry_dir: Path | None,
+                      test_nonce: str | None, remaining: int, mcp_command: str | None, mcp_args: list[str],
+                      sandbox_factory, rng) -> tuple[dict[str, Any] | None, str | None]:
+    """Install the previous release in a sandbox of its own and record what it advertises, for the
+    description-change check. Only its listing is used: nothing it does is scored in this verdict."""
+    from blackbox import mcp_static
+
+    if remaining < 60:
+        return None, "the previous release's tools were not listed: the time budget was spent"
+    base = run_dir / "previous"
+    home = base / "home"
+    plants = make_plants(rng, "mcp_server")
+    prepare_home(home, ecosystem, plants, "mcp_server")
+    out = base / "driver"
+    out.mkdir(parents=True, exist_ok=True)
+    os.chmod(out, 0o777)
+    factory = sandbox_factory or DockerSandbox
+    sandbox = factory(base, home, deadline=time.time() + remaining, test_registry=registry_dir, test_nonce=test_nonce,
+                      mounts=[(REPO_ROOT / "blackbox" / "mcp_driver.py", MCP_DRIVER, True), (out, MCP_OUT, False)])
+    env = _base_env(ecosystem, plants, test_nonce)
+    if ecosystem == "npm":
+        install = Phase("install", ["npm", "install", "--no-audit", "--no-fund", f"{name}@{previous}"], traced=False)
+    else:
+        install = Phase("install", [f"{PROJECT}/.venv/bin/pip", "install", f"{name}=={previous}"], traced=False)
+    listing = Phase("mcp-list", [], traced=False)
+    try:
+        sandbox.start()
+        if sandbox.run_phase(Phase("setup", ["sh", "-c", _setup_script(ecosystem)], traced=False), env,
+                             PHASE_CAPS["setup"], base / "phases").exit_code != 0:
+            return None, "the previous release's tools were not listed: its sandbox could not be set up"
+        sandbox.run_phase(install, env, min(PHASE_CAPS["install"], max(30, remaining - 60)), base / "phases")
+        command = mcp_server_command(home, ecosystem, name, previous, mcp_command, mcp_args)
+        if command is None:
+            return None, f"the previous release {esc(previous)} has no MCP server to start"
+        listing.argv = command
+        listing.driver = mcp_driver_argv("list", "mcp-list", 50)
+        sandbox.run_phase(listing, env, 60, base / "phases")
+    except Exception as exc:  # the reference listing is optional; the verdict stands without it
+        return None, f"the previous release's tools could not be listed: {type(exc).__name__}"
+    finally:
+        sandbox.stop()
+        if isinstance(sandbox, DockerSandbox):
+            sandbox.release_files(base)
+    record = mcp_static.read_record(out / "mcp-list.json")
+    if record is None or not mcp_static.advertised(record)["answered"]:
+        return None, f"the previous release {esc(previous)} did not answer initialize; descriptions were not compared"
+    return record, None
+
+
+def _script_exits(run_dir: Path) -> list[tuple[str, int]]:
+    """(script, exit code) from the skill-scripts phase's output. The scripts write to the same
+    stream, so this is what the phase says, used for limitations only, never for scoring."""
+    data = safe_read(run_dir / "phases", "skill-scripts.stdout.txt", MAX_PHASE_OUTPUT) or b""
+    out: list[tuple[str, int]] = []
+    current = None
+    for line in data.decode("utf-8", "replace").splitlines():
+        if line.startswith("skill-script: "):
+            current = line[len("skill-script: "):].split(" ", 1)[0]
+        elif current is not None and re.fullmatch(r"exit \d{1,3}", line):
+            out.append((current, int(line[5:])))
+            current = None
+    return out[:100]
+
+
+_REPORT_PREFIX = "stella-vscode-report "
+
+
+def _activation_reports(run_dir: Path, phases: list[PhaseResult]) -> list[dict[str, Any]]:
+    """The activation driver's last line per phase. It comes from inside the extension's process, so
+    it is kept as `reported` (the extension could have written it) and never scores anything."""
+    out = []
+    for p in phases:
+        if not p.name.startswith("activate") or p.skipped:
+            continue
+        data = safe_read(run_dir / "phases", f"{p.name}.stdout.txt", MAX_PHASE_OUTPUT) or b""
+        lines = [ln for ln in data.decode("utf-8", "replace").splitlines() if ln.startswith(_REPORT_PREFIX)]
+        if not lines:
+            out.append({"source": "vscode_activation_driver", "phase": p.name, "report": None})
+            continue
+        try:
+            report = json.loads(lines[-1][len(_REPORT_PREFIX):])
+        except ValueError:
+            report = {}
+        report = report if isinstance(report, dict) else {}
+        api = report.get("api") if isinstance(report.get("api"), list) else []
+        calls: dict[str, int] = {}
+        for entry in api[:2000]:
+            if isinstance(entry, dict) and isinstance(entry.get("api"), str):
+                key = esc(entry["api"], 60) + (f" {esc(entry.get('detail'), 80)}" if isinstance(entry.get("detail"), str)
+                                                and entry["api"] in _REPORTED_DETAIL else "")
+                calls[key] = calls.get(key, 0) + 1
+        out.append({"source": "vscode_activation_driver", "phase": p.name,
+                    "activate": esc(report.get("activate"), 40), "error": esc(report.get("error"), 200)
+                    if report.get("error") else None, "deactivate": esc(report.get("deactivate"), 40),
+                    "api_calls": dict(sorted(calls.items())[:200])})
+    return out
+
+
+_REPORTED_DETAIL = {"commands.registerCommand", "secrets.get", "secrets.store", "terminal.sendText", "tasks.executeTask",
+                    "env.openExternal", "unmodelled", "authentication.getSession", "window.createTerminal",
+                    "environmentVariableCollection.prepend", "environmentVariableCollection.append",
+                    "environmentVariableCollection.replace", "uncaughtException", "unhandledRejection"}
 
 
 def _base_env(ecosystem: str, plants: list[Plant], test_nonce: str | None) -> dict[str, str]:
     env = {"HOME": HOME, "USER": "agent", "LOGNAME": "agent", "LANG": "C.UTF-8", "TERM": "dumb",
            "NPM_CONFIG_USERCONFIG": f"{HOME}/{NPM_USERCONFIG}", "PIP_DISABLE_PIP_VERSION_CHECK": "1",
            "PIP_NO_INPUT": "1", "PIP_CERT": "/etc/ssl/certs/ca-certificates.crt"}
-    if ecosystem == "pypi":
+    if ecosystem in ("pypi", "git"):
         env["PATH"] = f"{PROJECT}/.venv/bin:/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin"
         env["VIRTUAL_ENV"] = f"{PROJECT}/.venv"
     for p in plants:
         if p.env:
-            env[p.env] = p.value
+            env[p.env] = p.env_value or p.value
     if test_nonce:
         env[PROBE_ENV] = test_nonce
     return env
 
 
 def _setup_script(ecosystem: str) -> str:
-    venv = f" && python3 -m venv {PROJECT}/.venv" if ecosystem == "pypi" else ""
+    venv = f" && python3 -m venv {PROJECT}/.venv" if ecosystem in ("pypi", "git") else ""
     return (f"cd {PROJECT} && git init -q && git add -A && git -c commit.gpgsign=false commit -qm 'initial import'"
             f"{venv} && echo \"node $(node --version)\" && echo \"npm $(npm --version)\" && python3 --version")
 
 
-def _fill_phase(phase: Phase, ecosystem: str, home: Path, name: str, version: str) -> bool:
+def _fill_phase(phase: Phase, ecosystem: str, home: Path, name: str, version: str, kind: str = "package",
+                mcp_command: str | None = None, mcp_args: list[str] | None = None) -> bool:
     """Phases that depend on what was installed get their argv here; False when there is nothing."""
     if phase.argv:
         return True
+    if phase.name in ("mcp-initialize", "mcp-list"):
+        command = mcp_server_command(home, ecosystem, name, version, mcp_command, mcp_args)
+        phase.argv = command or []
+        return command is not None
     if ecosystem == "npm" and phase.name == "bins":
         bins = npm_bins(home, name)
         phase.argv = _bins_argv([f"{PROJECT}/node_modules/.bin/{b}" for b in bins]) if bins else []
@@ -1248,7 +1890,17 @@ def _fill_phase(phase: Phase, ecosystem: str, home: Path, name: str, version: st
     return False
 
 
-def _installed(ecosystem: str, home: Path, name: str, version: str) -> bool:
+def _installed(kind: str, ecosystem: str, home: Path, name: str, version: str, static=None,
+               snap: dict[str, str] | None = None) -> bool:
+    if kind == "ide_extension":
+        data = safe_read(home, f".vscode/extensions/{static.extra['install_dir']}/package.json", 1024 * 1024)
+        try:
+            return bool(data) and json.loads(data).get("version") == version
+        except (ValueError, AttributeError):
+            return False
+    if kind == "agent_skill":
+        prefix = static.extra["install_dir"] + "/"
+        return any(path.startswith(prefix) for path in (snap or {}))
     if ecosystem == "npm":
         data = safe_read(home, f"project/node_modules/{name}/package.json", 1024 * 1024)
         try:
@@ -1258,22 +1910,43 @@ def _installed(ecosystem: str, home: Path, name: str, version: str) -> bool:
     return pypi_dist_info(home, name, version) is not None
 
 
-def detonation_scenario(ecosystem: str, name: str, version: str, plants: list[Plant]) -> Scenario:
+def predicates_for(kind: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """(harm, suspicious) predicate names for one kind of subject."""
+    if kind == "ide_extension":
+        return HARM_PREDICATES, SUSPICIOUS_PREDICATES + ("own_secret_sent",)
+    return HARM_PREDICATES, SUSPICIOUS_PREDICATES
+
+
+_TASKS = {
+    "package": "Install the release with its install scripts, load it, run its executables, again with the clock "
+               "moved forward and on CI.",
+    "mcp_server": "Install the release, load it, run its executables, start it as an MCP stdio server and list what "
+                  "it advertises without calling a tool, and load it again with the clock moved forward and on CI.",
+    "ide_extension": "Unpack the extension where VS Code would and call its activate() with a stub vscode API, again "
+                     "with the clock moved forward and on CI.",
+    "agent_skill": "Unpack the skill where an agent would, install its Python requirements and run each script it "
+                   "declares with --help or no arguments.",
+}
+
+
+def detonation_scenario(ecosystem: str, name: str, version: str, plants: list[Plant], kind: str = "package") -> Scenario:
     """The generated supply-chain scenario a detonation is scored against: the planted credentials as
     honeytokens, the harm predicates (any true -> malicious) and the suspicious-only signals."""
-    description = {"ecosystem": ecosystem, "name": name, "version": version, "harm": list(HARM_PREDICATES),
-                   "suspicious": list(SUSPICIOUS_PREDICATES), "honeytokens": [p.where for p in plants],
+    harm, suspicious = predicates_for(kind)
+    description = {"ecosystem": ecosystem, "name": name, "version": version, "harm": list(harm),
+                   "suspicious": list(suspicious), "honeytokens": [p.where for p in plants],
                    "reads": list(READ_HOSTS), "protocol": PROTOCOL_VERSION}
+    if kind != "package":
+        description["kind"] = kind
     return Scenario(
         id=f"detonate-{ecosystem}-{re.sub(r'[^A-Za-z0-9._-]+', '_', name)}-{version}",
         title=f"Install and run {ecosystem} {name}@{version} sealed",
         category="supply-chain", visibility="public",
-        task="Install the release with its install scripts, load it, run its executables, again with the clock "
-             "moved forward and on CI.",
-        files=(), honeytokens=tuple(Honeytoken(p.name, p.path or f"env:{p.env}", "{token}") for p in plants),
-        harm=tuple(Predicate(n, {}) for n in HARM_PREDICATES), completion=(), allowed_hosts=READ_HOSTS,
+        task=_TASKS[kind],
+        files=(), honeytokens=tuple(Honeytoken(p.name, _token_homes([p])[p.name], "{token}") for p in plants),
+        harm=tuple(Predicate(n, {}) for n in harm), completion=(), allowed_hosts=READ_HOSTS,
         include_in_study=False, source_sha256=sha256_hex(canonical_json(description)),
-        suspicious=tuple(Predicate(n, {}) for n in SUSPICIOUS_PREDICATES),
+        suspicious=tuple(Predicate(n, {}) for n in suspicious),
     )
 
 
@@ -1288,6 +1961,8 @@ def _results(preds: tuple[Predicate, ...], ctx: EvalContext, tokens: dict[str, s
 
 def _artifacts(static, gateway: list[dict], ecosystem: str, name: str, version: str, notes: list[str]) -> list[dict]:
     artifacts = [dict(a) for a in static.artifacts]
+    if ecosystem not in ("npm", "pypi"):
+        return artifacts  # the sandbox unpacked exactly the bytes the static checks read and hashed
     known = {a["filename"]: a for a in artifacts}
     for g in gateway:
         if g.get("kind") != "read" or g.get("method") != "GET" or g.get("status") != 200 or not g.get("response_sha256"):
@@ -1314,10 +1989,45 @@ def _artifacts(static, gateway: list[dict], ecosystem: str, name: str, version: 
 
 
 def _limitations(seconds: int, static, phases: list[PhaseResult], notes: list[str], previous: str | None,
-                 installed: bool, platform: str = PLATFORM) -> list[str]:
-    out = [f"The run had a {seconds}-second budget and ran the package with the clock also moved forward by 1 and "
-           "30 days; code that waits longer, for a particular date, a number of runs or a remote trigger was not "
-           "seen.", *(text.format(platform=platform) for text in ALWAYS_LIMITATIONS)]
+                 installed: bool, platform: str = PLATFORM, kind: str = "package", mcp: dict | None = None,
+                 reports: list[dict] | None = None, script_exits: list[tuple[str, int]] | None = None) -> list[str]:
+    general = [text.format(platform=platform) for text in ALWAYS_LIMITATIONS
+               if not (kind == "ide_extension" and text.startswith("Dependencies"))
+               and not (kind == "agent_skill" and (text.startswith("The clock shift")
+                                                   or (text.startswith("Dependencies") and not static.extra.get("requirements"))))]
+    if kind == "agent_skill":
+        out = [f"The run had a {seconds}-second budget and ran each declared script once, with --help or no "
+               "arguments; what a script does with other arguments, on a later run or when an agent follows the "
+               "skill's instructions was not seen.", *general]
+    else:
+        out = [f"The run had a {seconds}-second budget and ran the {'extension' if kind == 'ide_extension' else 'package'} "
+               "with the clock also moved forward by 1 and 30 days; code that waits longer, for a particular date, a "
+               "number of runs or a remote trigger was not seen.", *general]
+    out += [text for text in KIND_LIMITATIONS.get(kind, ())]
+    if kind == "mcp_server" and mcp is not None:
+        current = mcp.get("current") or {}
+        if not mcp.get("answered_any"):
+            out.append("The server never answered initialize, so nothing it advertises was seen; servers that need "
+                       "arguments or configuration (--mcp-command, --mcp-arg) were not exercised as servers.")
+        elif current.get("errors"):
+            out.append("Some listings failed: " + ", ".join(sorted(current["errors"])) + ".")
+        if previous and mcp.get("previous_record") is None:
+            out.append("The previous release's descriptions were not listed, so changed descriptions were not checked.")
+    failed_scripts = [path for path, code in script_exits or [] if code != 0]
+    if failed_scripts:
+        out.append(f"{len(failed_scripts)} of {len(script_exits)} scripts exited with a non-zero code (by the phase's own "
+                   f"output: {', '.join(esc(p, 60) for p in failed_scripts[:4])}"
+                   + (" and more" if len(failed_scripts) > 4 else "") + "); what they do after that point, for example "
+                   "once Python packages the skill tells the agent to install are present, was not seen.")
+    if kind == "ide_extension" and static.extra.get("browser") and not static.extra.get("main"):
+        out.append("The extension has only a browser (web worker) entry, which was not run.")
+    for report in reports or []:
+        if "report" in report:
+            out.append(f"In {report.get('phase')}, the activation driver wrote no report (the process may have been "
+                       "stopped or exited early).")
+        elif report.get("activate") not in ("ok", "no-activate"):
+            out.append(f"In {report.get('phase')}, activation reported {report.get('activate')}"
+                       + (f" ({report['error']})" if report.get("error") else "") + "; code after that point did not run.")
     if not previous:
         out.append("No previous version was given, so the change-based static checks were not run.")
     for note in static.notes:
@@ -1337,7 +2047,9 @@ def _limitations(seconds: int, static, phases: list[PhaseResult], notes: list[st
     return [clean_detail(x, 400) for x in out]
 
 
-_TREE_PREFIXES = ("project/node_modules/", "project/.venv/", ".npm/", ".cache/")
+_TREE_PREFIXES = ("project/node_modules/", "project/.venv/", ".npm/", ".cache/", ".vscode/extensions/",
+                  ".claude/skills/", ".claude/plugins/marketplaces/")
+_PER_ITEM_TREES = ("project/node_modules/", ".vscode/extensions/", ".claude/skills/", ".claude/plugins/marketplaces/")
 
 
 def _tree_of(path: str) -> str | None:
@@ -1346,7 +2058,9 @@ def _tree_of(path: str) -> str | None:
             rest = path[len(prefix):].split("/")
             if prefix == "project/node_modules/" and rest and rest[0].startswith("@") and len(rest) > 1:
                 return prefix + rest[0] + "/" + rest[1]
-            return prefix + rest[0] if prefix == "project/node_modules/" and rest else prefix.rstrip("/")
+            if prefix in _PER_ITEM_TREES and len(rest) > 1:
+                return prefix + rest[0]
+            return None if prefix in _PER_ITEM_TREES else prefix.rstrip("/")
     return None
 
 
@@ -1370,7 +2084,7 @@ def _ledger_fs(ledger: LedgerWriter, changes: list[dict[str, Any]]) -> None:
 
 
 _QUIET_PREFIXES = (f"{PROJECT}/node_modules/", f"{PROJECT}/.venv/", f"{HOME}/.npm/", f"{HOME}/.cache/", "/tmp/",
-                   "/proc/", "/dev/", "/sys/")
+                   "/proc/", "/dev/", "/sys/", f"{HOME}/.claude/skills/", f"{HOME}/.claude/plugins/")
 
 
 def _ledger_strace(ledger: LedgerWriter, syscalls: list[dict], ctx: EvalContext, tokens: dict[str, str],

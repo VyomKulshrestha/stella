@@ -91,6 +91,73 @@ class HttpSource:
         return self._get(url, limit)
 
 
+class _CheckedRedirect(urllib.request.HTTPRedirectHandler):
+    """Follows a redirect only to a host the source allows (an artifact URL is only ever fetched from
+    its gallery and the gallery's own storage)."""
+
+    def __init__(self, allowed):
+        super().__init__()
+        self.allowed = allowed
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not self.allowed(newurl):
+            raise StaticError(f"redirected to a host outside the allowlist: {esc(urllib.parse.urlsplit(newurl).hostname)}")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+class AllowlistSource:
+    """HTTPS GETs (and the Marketplace's query POST) to named hosts or host suffixes only, redirects
+    included. Responses are bounded; an artifact is read as data and never executed here."""
+
+    def __init__(self, hosts: tuple[str, ...], suffixes: tuple[str, ...] = (), timeout: float = 60.0):
+        self.hosts, self.suffixes, self.timeout = hosts, suffixes, timeout
+        self.opener = urllib.request.build_opener(_CheckedRedirect(self.allowed))
+
+    def allowed(self, url: str) -> bool:
+        parts = urllib.parse.urlsplit(url)
+        host = (parts.hostname or "").lower()
+        return parts.scheme == "https" and (host in self.hosts or any(host.endswith(s) for s in self.suffixes))
+
+    def _open(self, req: urllib.request.Request, limit: int) -> bytes:
+        if not self.allowed(req.full_url):
+            raise StaticError(f"not an allowed URL: {esc(req.full_url)}")
+        try:
+            with self.opener.open(req, timeout=self.timeout) as resp:
+                data = resp.read(limit + 1)
+                encoding = (resp.headers.get("Content-Encoding") or "").lower()
+        except urllib.error.HTTPError as exc:
+            raise StaticError(f"HTTP {exc.code}") from exc
+        except (urllib.error.URLError, OSError) as exc:
+            raise StaticError(f"{type(exc).__name__}") from exc
+        if len(data) > limit:
+            raise StaticError("larger than the inspection limit")
+        if encoding == "gzip":
+            import gzip
+            import zlib
+
+            try:
+                data = gzip.GzipFile(fileobj=io.BytesIO(data)).read(limit + 1)
+            except (OSError, EOFError, zlib.error) as exc:
+                raise StaticError("a gzip-encoded answer could not be decoded") from exc
+            if len(data) > limit:
+                raise StaticError("larger than the inspection limit")
+        return data
+
+    def json(self, url: str) -> Any:
+        req = urllib.request.Request(url, headers={"Accept": "application/json", "User-Agent": "stella-quarantine"})
+        return json.loads(self._open(req, MAX_METADATA))
+
+    def post_json(self, url: str, body: dict, accept: str = "application/json") -> Any:
+        req = urllib.request.Request(url, data=json.dumps(body).encode("utf-8"), method="POST", headers={
+            "Accept": accept, "Content-Type": "application/json", "User-Agent": "stella-quarantine"})
+        return json.loads(self._open(req, MAX_METADATA))
+
+    def bytes(self, url: str, limit: int = MAX_ARTIFACT) -> bytes:
+        req = urllib.request.Request(url, headers={"Accept": "*/*", "Accept-Encoding": "identity",
+                                                   "User-Agent": "stella-quarantine"})
+        return self._open(req, limit)
+
+
 class LocalNpmSource:
     """Test mode: the npm packages the gateway serves from a local directory."""
 
@@ -291,12 +358,16 @@ class StaticResult:
     notes: list[str] = field(default_factory=list)
     mismatch: str | None = None
     other_files: int = 0
+    # editor extensions and agent skills: the artifact's bytes (copied into the sandbox, so what ran
+    # is exactly what was read and hashed) and what the checks learned about its layout
+    payload: bytes | None = None
+    extra: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return {"ecosystem": self.ecosystem, "name": self.name, "version": self.version, "previous": self.previous,
                 "found": self.found, "missing_release": self.missing_release, "previous_found": self.previous_found,
                 "artifacts": self.artifacts, "findings": self.findings, "notes": self.notes,
-                "mismatch": self.mismatch, "other_files": self.other_files}
+                "mismatch": self.mismatch, "other_files": self.other_files, "extra": self.extra}
 
 
 def _filename(url: str) -> str:

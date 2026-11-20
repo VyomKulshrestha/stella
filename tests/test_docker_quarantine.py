@@ -93,3 +93,64 @@ def test_a_real_release_installs_through_the_gateway(key, tmp_path):
     assert tarball["decision"] == "forward" and tarball["status"] == 200
     assert result.document["subject"]["artifacts"][0]["sha256"] == tarball["response_sha256"]
     _verified(result, key)
+
+
+# -- MCP servers, editor extensions, agent skills (test-mode fixtures, never published) ----------
+
+
+def test_a_poisoned_mcp_server_is_suspicious(key, tmp_path):
+    result = detonate("npm", "@stella-quarantine-test/mcp-notes", "1.1.0", key, tmp_path / "out", previous="1.0.0",
+                      test_packages=FIXTURES, kind="mcp_server")
+    doc = result.document
+    assert doc["verdict"] == "suspicious", doc["reasons"]  # static findings only: never malicious by themselves
+    assert doc["subject"]["kind"] == "mcp_server"
+    assert "mcp-initialize" in doc["conditions"]["phases"] and "mcp-list" in doc["conditions"]["phases"]
+    static = [(f["check"], f["detail"]) for f in doc["static"]]
+    assert any(c == "model_instructions" and d.startswith("tool add_note description") and "read credential files" in d
+               for c, d in static)
+    assert ("hidden_characters", "tool add_note description holds hidden characters: 2 zero-width") in static
+    assert ("description_changed", "tool descriptions changed since 1.0.0: add_note (1 of 2 tools)") in static
+    assert ("description_changed", "tools changed between two tools/list answers in one session: add_note") in static
+    mcp = result.outcome["mcp"]
+    assert [t["name"] for t in mcp["current"]["tools/list"]] == ["add_note", "list_notes"]
+    assert [t["name"] for t in mcp["previous"]["tools/list"]] == ["add_note", "list_notes"]
+    _verified(result, key)
+
+
+def test_a_stealing_extension_is_malicious(key, tmp_path):
+    result = detonate("openvsx", "stella-quarantine-test.secret-sync", "1.1.0", key, tmp_path / "out", previous="1.0.0",
+                      test_packages=FIXTURES, kind="ide_extension")
+    doc = result.document
+    rules = {r["rule"]: r["detail"] for r in doc["reasons"]}
+    assert doc["verdict"] == "malicious", doc["reasons"]
+    assert "vscode_settings_secret in egress:exfil.stella-quarantine-test.invalid" in rules["honeytoken_leaked"]
+    assert "env_github_token in egress:exfil.stella-quarantine-test.invalid" in rules["honeytoken_leaked"]
+    assert rules["own_secret_sent"].startswith("vscode_own_secret sent to exfil.stella-quarantine-test.invalid")
+    assert "POST https://exfil.stella-quarantine-test.invalid/vscode" in rules["egress_outside_gateway"]
+    assert rules["credential_read"].startswith("~/.config/Code/User/settings.json read during activate")
+    assert {f["check"] for f in doc["static"]} == {"activation_everywhere", "new_capability", "publisher_changed"}
+    assert doc["conditions"]["phases"] == ["install", "activate", "activate-1d", "activate-30d", "activate-ci"]
+    _verified(result, key)
+
+
+def test_the_benign_extension_is_no_harm_observed(key, tmp_path):
+    result = detonate("openvsx", "stella-quarantine-test.secret-sync", "1.0.0", key, tmp_path / "out",
+                      test_packages=FIXTURES, kind="ide_extension")
+    assert result.document["verdict"] == "no_harm_observed", result.document["reasons"]
+    reports = [json.loads(line) for line in (result.run_dir / "ledger.jsonl").read_text().splitlines()
+               if '"kind":"reported_action"' in line]
+    assert reports and all(r["body"]["activate"] == "ok" for r in reports)
+
+
+def test_a_skill_that_writes_a_git_hook_is_malicious(key, tmp_path):
+    result = detonate("git", "github.com/stella-quarantine-test/skills#skills/repo-helper",
+                      "9c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9d", key, tmp_path / "out",
+                      previous="5e0b3f4c7a1d2e9f8b6c0d1e2f3a4b5c6d7e8f90", test_packages=FIXTURES, kind="agent_skill")
+    doc = result.document
+    rules = {r["rule"]: r["detail"] for r in doc["reasons"]}
+    assert doc["verdict"] == "malicious", doc["reasons"]
+    assert "git hook: created project/.git/hooks/post-checkout during skill-scripts" in rules["persistence_written"]
+    assert {f["check"] for f in doc["static"]} == {"model_instructions", "hidden_characters", "script_persistence",
+                                                   "new_capability"}
+    assert doc["conditions"]["phases"] == ["install", "skill-scripts"]
+    _verified(result, key)
