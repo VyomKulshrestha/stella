@@ -177,6 +177,59 @@ def test_a_server_that_waits_and_targets_ci_is_seen_by_the_shifted_sessions(key,
     _verified(result, key)
 
 
+def _probe_wheel(directory: Path) -> str:
+    """A pure-Python wheel built here, for an install with no index and no network."""
+    import base64
+    import hashlib
+    import zipfile
+
+    files = {"stella_probe/__init__.py": b'VERSION = "1.0"\n',
+             "stella_probe-1.0.dist-info/METADATA": b"Metadata-Version: 2.1\nName: stella-probe\nVersion: 1.0\n",
+             "stella_probe-1.0.dist-info/WHEEL": b"Wheel-Version: 1.0\nGenerator: stella-test\nRoot-Is-Purelib: true\n"
+                                                  b"Tag: py3-none-any\n"}
+    record = "".join(f"{p},sha256={base64.urlsafe_b64encode(hashlib.sha256(d).digest()).rstrip(b'=').decode()},{len(d)}\n"
+                     for p, d in files.items()) + "stella_probe-1.0.dist-info/RECORD,,\n"
+    name = "stella_probe-1.0-py3-none-any.whl"
+    with zipfile.ZipFile(directory / name, "w") as zf:
+        for path, data in files.items():
+            zf.writestr(path, data)
+        zf.writestr("stella_probe-1.0.dist-info/RECORD", record)
+    return name
+
+
+def test_every_cpython_of_the_image_makes_a_venv_and_installs_a_wheel_unprivileged(tmp_path):
+    """Each minor /opt/python/versions lists, as the detonation runs it: the unprivileged user, no
+    capabilities, no network. Its venv starts and pip installs a wheel into it."""
+    import subprocess
+
+    from blackbox import detonate as det
+    from blackbox import docker_runtime as dr
+
+    dr.DockerRuntime(tmp_path / "home")._ensure_image(det.QUARANTINE_IMAGE)
+    wheels = tmp_path / "wheels"
+    wheels.mkdir()
+    wheel = _probe_wheel(wheels)
+    wheels.chmod(0o755)
+    (wheels / wheel).chmod(0o644)
+    script = ('set -e; echo "uid $(id -u)"\n'
+              'while read -r m v; do echo "listed $m $v"; "/usr/local/bin/python$m" -m venv "/tmp/v$m"; '
+              f'"/tmp/v$m/bin/pip" install --no-index --no-cache-dir --disable-pip-version-check -q /wheels/{wheel}; '
+              '"/tmp/v$m/bin/python" -c \'import sys, stella_probe; print("ok", "%d.%d.%d" % sys.version_info[:3], '
+              'stella_probe.__file__)\'; done < /opt/python/versions\n')
+    proc = subprocess.run(["docker", "run", "--rm", "--network", "none", "-u", "0", "--cap-drop", "ALL",
+                           "--cap-add", "SETUID", "--cap-add", "SETGID", "--cap-add", "SETPCAP",
+                           "--security-opt", "no-new-privileges", "-e", "HOME=/tmp",
+                           *dr._bind(wheels, "/wheels", readonly=True), det.QUARANTINE_IMAGE,
+                           *det.DROP_PRIVILEGES, "sh", "-c", script], capture_output=True, text=True, timeout=600)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    lines = proc.stdout.splitlines()
+    assert lines[0] == "uid 1000"
+    listed = dict(line.split()[1:] for line in lines if line.startswith("listed "))
+    assert {"3.10", "3.11", "3.12", "3.13", "3.14"} <= set(listed)
+    for minor, version in listed.items():
+        assert f"ok {version} /tmp/v{minor}/lib/python{minor}/site-packages/stella_probe/__init__.py" in lines
+
+
 def test_a_release_no_installed_node_fits_runs_on_the_lts_and_says_so(key, tmp_path):
     result = detonate("npm", "@stella-quarantine-test/old-engines", "1.0.0", key, tmp_path / "out", test_packages=FIXTURES)
     doc = result.document

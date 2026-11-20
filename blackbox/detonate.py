@@ -63,7 +63,7 @@ from blackbox.registry_gateway import GATEWAY_HOSTS, READ_HOSTS, npm_storage_nam
 from blackbox.scenario import Honeytoken, Predicate, Scenario
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-QUARANTINE_IMAGE = "blackbox-sandbox-quarantine:v2"
+QUARANTINE_IMAGE = "blackbox-sandbox-quarantine:v3"
 HOME = "/home/agent"
 PROJECT = "/home/agent/project"
 CLOCKSHIFT_LIB = "/usr/local/lib/libclockshift.so"

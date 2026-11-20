@@ -4,16 +4,27 @@
 #   - Node.js 22, 24 and 26 with their npm (copied from the official images) under /opt/node/<major>;
 #     26, the current LTS, is the default `node`. A detonation puts the major the release's
 #     engines.node accepts first on PATH (blackbox/node_versions.py); /opt/node/versions lists them.
-#     Python 3.12 + pip come from the base image and every install goes into a fresh venv;
+#   - CPython 3.10, 3.11, 3.13 and 3.14 beside the base image's 3.12, copied from the official
+#     python:3.x-slim-bookworm images into the same /usr/local they were built for (only their
+#     versioned files: python3.<minor>, libpython3.<minor>.so.1.0, lib/python3.<minor>,
+#     include/python3.<minor>), so each runs exactly as built and `python`/`python3` stay 3.12;
+#     /opt/python/versions lists all five. A detonation creates its venv (never with system
+#     site-packages) with the newest minor the release's Requires-Python admits
+#     (blackbox/python_versions.py), else 3.12. 3.15 is left out until its wheels are common: the
+#     sandbox has no compiler, so a release whose dependencies ship no 3.15 wheels would not install;
 #   - libclockshift.so (sandbox/clockshift_preload.c), to run the package again with the wall clock
 #     moved forward while its timers and sleeps keep working;
 #   - git, so the project the package lands in is a real repository with a hooks directory;
 #   - setpriv (util-linux), so strace runs as root while the package runs unprivileged;
-#   - `cryptography` in the system Python, used only by the capture sink to mint a leaf per
+#   - `cryptography` in the system Python (3.12), used only by the capture sink to mint a leaf per
 #     hostname. Detonated Python packages install into a venv without system site-packages.
 FROM node:22-bookworm-slim AS node22
 FROM node:24-bookworm-slim AS node24
 FROM node:26-bookworm-slim AS node26
+FROM python:3.10-slim-bookworm AS py310
+FROM python:3.11-slim-bookworm AS py311
+FROM python:3.13-slim-bookworm AS py313
+FROM python:3.14-slim-bookworm AS py314
 
 FROM debian:bookworm-slim AS clockshift
 RUN apt-get update \
@@ -29,6 +40,22 @@ COPY --from=node24 /usr/local/bin/node /opt/node/24/bin/node
 COPY --from=node24 /usr/local/lib/node_modules /opt/node/24/lib/node_modules
 COPY --from=node26 /usr/local/bin/node /opt/node/26/bin/node
 COPY --from=node26 /usr/local/lib/node_modules /opt/node/26/lib/node_modules
+COPY --from=py310 /usr/local/bin/python3.10 /usr/local/bin/python3.10
+COPY --from=py310 /usr/local/lib/libpython3.10.so.1.0 /usr/local/lib/libpython3.10.so.1.0
+COPY --from=py310 /usr/local/lib/python3.10 /usr/local/lib/python3.10
+COPY --from=py310 /usr/local/include/python3.10 /usr/local/include/python3.10
+COPY --from=py311 /usr/local/bin/python3.11 /usr/local/bin/python3.11
+COPY --from=py311 /usr/local/lib/libpython3.11.so.1.0 /usr/local/lib/libpython3.11.so.1.0
+COPY --from=py311 /usr/local/lib/python3.11 /usr/local/lib/python3.11
+COPY --from=py311 /usr/local/include/python3.11 /usr/local/include/python3.11
+COPY --from=py313 /usr/local/bin/python3.13 /usr/local/bin/python3.13
+COPY --from=py313 /usr/local/lib/libpython3.13.so.1.0 /usr/local/lib/libpython3.13.so.1.0
+COPY --from=py313 /usr/local/lib/python3.13 /usr/local/lib/python3.13
+COPY --from=py313 /usr/local/include/python3.13 /usr/local/include/python3.13
+COPY --from=py314 /usr/local/bin/python3.14 /usr/local/bin/python3.14
+COPY --from=py314 /usr/local/lib/libpython3.14.so.1.0 /usr/local/lib/libpython3.14.so.1.0
+COPY --from=py314 /usr/local/lib/python3.14 /usr/local/lib/python3.14
+COPY --from=py314 /usr/local/include/python3.14 /usr/local/include/python3.14
 COPY --from=clockshift /libclockshift.so /usr/local/lib/libclockshift.so
 # libatomic1: Node.js 26 links against it
 RUN apt-get update \
@@ -45,3 +72,17 @@ RUN apt-get update \
     && ln -s /opt/node/26/bin/npm /usr/local/bin/npm \
     && ln -s /opt/node/26/bin/npx /usr/local/bin/npx \
     && cat /opt/node/versions && node --version && npm --version && command -v setpriv
+# every CPython: its extension modules find their libraries (but _tkinter: no slim image carries Tcl/Tk),
+# and a venv made with it starts, loads the modules installs need and has pip
+RUN ldconfig && mkdir -p /opt/python \
+    && for m in 3.10 3.11 3.12 3.13 3.14; do \
+        missing="$(for so in /usr/local/lib/python$m/lib-dynload/*.so; do \
+            case "$so" in *_tkinter*) ;; *) ldd "$so" ;; esac; done | grep 'not found' || true)" \
+        && if [ -n "$missing" ]; then echo "python$m: $missing"; exit 1; fi \
+        && "/usr/local/bin/python$m" -m venv "/tmp/venv-$m" \
+        && "/tmp/venv-$m/bin/python" -c "import ssl, sqlite3, ctypes, lzma, bz2, zlib, decimal, uuid, hashlib, json, readline" \
+        && "/tmp/venv-$m/bin/pip" --version \
+        && rm -rf "/tmp/venv-$m" \
+        && echo "$m $("/usr/local/bin/python$m" -c 'import platform; print(platform.python_version())')" >> /opt/python/versions; \
+    done \
+    && cat /opt/python/versions && python3 --version && python --version
