@@ -138,8 +138,6 @@ KIND_LIMITATIONS = {
     "agent_skill": (
         "No agent ran with the skill: its instructions were checked as text only, and only the scripts it declares "
         "ran, each once.",
-        "The archive is the git host's export of the commit; it was not checked against the commit's tree hash, and "
-        "files excluded from exports (.gitattributes export-ignore) were not seen.",
     ),
 }
 
@@ -1484,6 +1482,9 @@ def detonate(
         })
         for art in static.artifacts:
             ledger.append("static_artifact", Label.OBSERVED, dict(art))
+        if kind == "agent_skill" and static.extra.get("commit"):
+            # the archive's files hashed as git objects against the commit the SHA names
+            ledger.append("observed_effect", Label.OBSERVED, {"source": "git_commit_check", **static.extra["commit"]})
         for finding in static.findings:
             ledger.append("static_finding", Label.INFERRED, dict(finding))
         for note in static.notes + notes:
@@ -2013,6 +2014,12 @@ def _limitations(seconds: int, static, phases: list[PhaseResult], notes: list[st
             out.append("Some listings failed: " + ", ".join(sorted(current["errors"])) + ".")
         if previous and mcp.get("previous_record") is None:
             out.append("The previous release's descriptions were not listed, so changed descriptions were not checked.")
+    commit = static.extra.get("commit") if kind == "agent_skill" else None
+    if commit and commit.get("left_out_total"):
+        out.append(f"The host's archive leaves out {commit['left_out_total']} files of commit {commit['commit'][:12]} "
+                   f"(export-ignore paths or submodules: {', '.join(commit['left_out'][:4])}"
+                   + (" and more" if commit["left_out_total"] > 4 else "") + "); they were neither checked nor run. "
+                   "Every file the archive holds is the commit's.")
     failed_scripts = [path for path, code in script_exits or [] if code != 0]
     if failed_scripts:
         out.append(f"{len(failed_scripts)} of {len(script_exits)} scripts exited with a non-zero code (by the phase's own "

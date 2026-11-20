@@ -23,8 +23,8 @@ from test_detonate import FakeSandbox, _check_signed
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / "tests" / "fixtures" / "quarantine"
 NAME = "github.com/stella-quarantine-test/skills#skills/repo-helper"
-CUR = "9c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9d"
-PREV = "5e0b3f4c7a1d2e9f8b6c0d1e2f3a4b5c6d7e8f90"
+CUR = "3ce2b88ebe30c4568456cb753aa3d659e8557c94"
+PREV = "55c8e0a438c1cb06436136772072f7642b921a56"
 
 
 @pytest.mark.parametrize("name,parsed", [
@@ -113,7 +113,7 @@ def test_a_skill_that_gains_scripts():
                   "skills/c/SKILL.md": "new", "skills/c/scripts/y.py": "print(2)"})
     found, _ = ss.findings(after, before, PREV)
     assert [f["detail"] for f in found if f["check"] == "script_added"] == [
-        "skills with no scripts at 5e0b3f4c7a1d... now have some: a"]  # c is a new skill, not a change
+        "skills with no scripts at 55c8e0a438c1... now have some: a"]  # c is a new skill, not a change
 
 
 def test_the_fixture_repository(tmp_path):
@@ -127,7 +127,9 @@ def test_the_fixture_repository(tmp_path):
     assert result.extra["install_dir"] == ".claude/skills/repo-helper" and result.extra["skills"] == ["(root)"]
     assert result.extra["scripts"] == [{"path": "scripts/setup.py", "interp": "python", "args": []},
                                        {"path": "scripts/summarize.py", "interp": "python", "args": ["--help"]}]
-    assert result.notes[0].startswith("since 5e0b3f4c7a1d...: 1 files added, 1 changed, 0 removed")
+    assert result.extra["commit"]["exact"] is True and result.extra["commit"]["commit"] == CUR
+    assert result.extra["commit"]["tree"] == result.extra["commit"]["archive_tree"]
+    assert result.notes[0].startswith("since 55c8e0a438c1...: 1 files added, 1 changed, 0 removed")
     assert result.artifacts[0]["url"] == f"https://codeload.github.com/stella-quarantine-test/skills/tar.gz/{CUR}"
     assert ss.check(NAME, "f" * 40, None, ss.LocalGitSource(tmp_path)).missing_release
     assert ss.check("github.com/stella-quarantine-test/skills#nope", CUR, None, ss.LocalGitSource(tmp_path)).missing_release
@@ -211,6 +213,9 @@ def test_a_skill_script_that_writes_a_git_hook_is_malicious(tmp_path, key):
     assert "-c" in by_name["install"].argv and "skills/repo-helper" in by_name["install"].argv[2]
     assert any(dst == det.INCOMING and ro for _s, dst, ro in sandboxes[0].mounts)
     assert any("No agent ran with the skill" in line for line in doc["limitations"])
+    assert not any("tree hash" in line for line in doc["limitations"])
+    ledger = (result.run_dir / "ledger.jsonl").read_text(encoding="utf-8")
+    assert '"source":"git_commit_check"' in ledger and f'"commit":"{CUR}"' in ledger and '"exact":true' in ledger
     assert any(line.startswith("1 of 2 scripts exited with a non-zero code (by the phase's own output: "
                                "scripts/summarize.py)") for line in doc["limitations"])
 

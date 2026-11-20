@@ -34,12 +34,14 @@ import urllib.parse
 from pathlib import Path
 from typing import Any
 
+from blackbox import git_objects
 from blackbox import package_static as ps
 from blackbox import text_signals
 from blackbox.package_static import StaticError, StaticResult
 from blackbox.predicates import esc
 
-ARCHIVE_HOSTS = ("codeload.github.com", "gitlab.com", "codeberg.org")
+# archives (codeload, GitLab, Codeberg) and the hosts' git smart-HTTP endpoints (the commit objects)
+ARCHIVE_HOSTS = ("codeload.github.com", "github.com", "gitlab.com", "codeberg.org")
 GIT_HOSTS = ("github.com", "gitlab.com", "codeberg.org")
 MAX_SKILLS = 100
 MAX_SCRIPTS = 12
@@ -317,6 +319,44 @@ def install_dir(owner: str, repo: str, path: str, files: dict[str, tuple[bytes, 
     return f".claude/plugins/marketplaces/{owner}-{repo}"
 
 
+def upload_pack_url(host: str, owner: str, repo: str) -> str:
+    """The repository's git smart-HTTP endpoint (the same on GitHub, GitLab and Codeberg)."""
+    return f"https://{host}/{owner}/{repo}.git/git-upload-pack"
+
+
+def verify_archive(src, host: str, owner: str, repo: str, sha: str, data: bytes) -> git_objects.Verification:
+    """The archive against the commit its SHA names (blackbox/git_objects.py). Raises GitError when
+    the commit's objects cannot be had or do not hash to the SHA."""
+    if hasattr(src, "commit_objects"):  # test mode: the local host holds the objects itself
+        objects = src.commit_objects(host, owner, repo, sha)
+    else:
+        objects = git_objects.fetch_commit_objects(src, upload_pack_url(host, owner, repo), sha)
+    try:
+        archive = git_objects.archive_tree(data, git_objects.hash_for(sha))
+    except (tarfile.TarError, OSError, EOFError) as exc:
+        raise git_objects.GitError(f"the archive could not be read ({type(exc).__name__})") from exc
+    return git_objects.compare(objects, sha, archive)
+
+
+def _words(exc: Exception, limit: int = 200) -> str:
+    """An error in Stella's words, which may quote a host's refusal: printable ASCII from a fixed set."""
+    text = str(exc)[:limit]
+    return "".join(c if c.isascii() and (c.isalnum() or c in " ._/@+=:,;~()'#%-") else "?" for c in text)
+
+
+def _verification_problem(v: git_objects.Verification) -> str | None:
+    """Why an archive is not the commit's, or None when every file it holds is the commit's."""
+    if v.faithful:
+        return None
+    parts = []
+    if v.changed:
+        parts.append(f"{len(v.changed)} files differ from the commit ({ps._paths(v.changed)})")
+    if v.added:
+        parts.append(f"{len(v.added)} files are not in the commit ({ps._paths(v.added)})")
+    return (f"the archive does not match commit {v.commit[:12]} (tree {v.tree[:12]}, archive {v.archive_tree[:12]}): "
+            + "; ".join(parts))
+
+
 def check(name: str, version: str, previous: str | None, src=None,
           job_artifacts: list[dict] | None = None) -> StaticResult:
     host, owner, repo, path = parse_name(name)
@@ -331,6 +371,16 @@ def check(name: str, version: str, previous: str | None, src=None,
     art = {"filename": filename, "url": url, "sha256": hashlib.sha256(data).hexdigest()}
     result.artifacts.append(art)
     result.mismatch = ps._job_digest_mismatch(job_artifacts, art)
+    # the commit SHA is the trust anchor: the archive must be that commit's files
+    try:
+        verification = verify_archive(src, host, owner, repo, version, data)
+    except (git_objects.GitError, StaticError) as exc:
+        result.mismatch = result.mismatch or (f"the archive could not be checked against commit {version[:12]}: "
+                                              f"{_words(exc)}")
+        return result
+    result.mismatch = result.mismatch or _verification_problem(verification)
+    if result.mismatch:
+        return result
     try:
         tree = read_tree(data)
     except (StaticError, tarfile.TarError, OSError, EOFError) as exc:
@@ -344,15 +394,23 @@ def check(name: str, version: str, previous: str | None, src=None,
         result.notes.append(f"the commit has no files under {esc(path)}")
         return result
     result.payload = data
+    left_out = verification.missing + verification.submodules
     prev_files = None
     if previous:
         prev_data = _fetch(src, archive_url(host, owner, repo, previous), result, False)
         result.previous_found = prev_data is not None
         if prev_data is not None:
             try:
-                prev_files = _under(read_tree(prev_data), path)
-            except (StaticError, tarfile.TarError, OSError, EOFError) as exc:
-                result.notes.append(f"the previous archive could not be read ({esc(exc)})")
+                problem = _verification_problem(verify_archive(src, host, owner, repo, previous, prev_data))
+            except (git_objects.GitError, StaticError) as exc:
+                problem = f"it could not be checked against commit {previous[:12]} ({_words(exc)})"
+            if problem:
+                result.notes.append(f"the previous archive was not used for the change-based checks: {problem}")
+            else:
+                try:
+                    prev_files = _under(read_tree(prev_data), path)
+                except (StaticError, tarfile.TarError, OSError, EOFError) as exc:
+                    result.notes.append(f"the previous archive could not be read ({esc(exc)})")
     found, lay = findings(files, prev_files, previous)
     result.findings += found
     if prev_files is not None:
@@ -370,6 +428,9 @@ def check(name: str, version: str, previous: str | None, src=None,
         "scripts": lay["scripts"], "requirements": lay["requirements"], "plugin": lay["plugin"],
         "hooks": sorted(esc(h, 60) for h in lay["hooks"]), "mcp_servers": [esc(s, 60) for s in lay["mcp_servers"]],
         "files": len(files),
+        "commit": {"commit": version, "tree": verification.tree, "archive_tree": verification.archive_tree,
+                   "exact": verification.matches, "left_out": [esc(p, 120) for p in left_out][:50],
+                   "left_out_total": len(left_out)},
     }
     return result
 
@@ -390,8 +451,20 @@ def _tarball(files: dict[str, tuple[bytes, int]], top: str) -> bytes:
     return gzip.compress(raw.getvalue(), mtime=0)
 
 
+def _fixture_files(commit_dir: Path) -> dict[str, tuple[bytes, int]]:
+    files = {}
+    for f in sorted(commit_dir.rglob("*")):
+        if f.is_file():
+            data = f.read_bytes().replace(b"\r\n", b"\n")
+            files[f.relative_to(commit_dir).as_posix()] = (data, 0o755 if data.startswith(b"#!") else 0o644)
+    return files
+
+
 def build_test_host(src: Path, dst: Path) -> list[str]:
-    """Pack `src/git/<host>/<owner>/<repo>/<sha>/` into codeload-style archives under `dst/git/`."""
+    """Pack `src/git/<host>/<owner>/<repo>/<sha>/` into codeload-style archives under `dst/git/`,
+    with the commit and tree objects beside them. Each directory must be named by the id of the
+    commit its files make (git_objects.synthetic_commit), so the fixture's SHA anchors it as a real
+    one would."""
     names = []
     root = Path(src) / "git"
     if not root.is_dir():
@@ -400,21 +473,22 @@ def build_test_host(src: Path, dst: Path) -> list[str]:
         if not commit_dir.is_dir() or not _COMMIT.fullmatch(commit_dir.name):
             continue
         host, owner, repo = commit_dir.parts[-4:-1]
-        files = {}
-        for f in sorted(commit_dir.rglob("*")):
-            if f.is_file():
-                rel = f.relative_to(commit_dir).as_posix()
-                data = f.read_bytes().replace(b"\r\n", b"\n")
-                files[rel] = (data, 0o755 if data.startswith(b"#!") else 0o644)
+        files = _fixture_files(commit_dir)
+        oid, objects = git_objects.synthetic_commit(files)
+        if oid != commit_dir.name:
+            raise ValueError(f"fixture {commit_dir} holds commit {oid}; rename the directory to it")
         out = Path(dst) / "git" / host / owner / repo
         out.mkdir(parents=True, exist_ok=True)
-        (out / f"{commit_dir.name}.tar.gz").write_bytes(_tarball(files, f"{repo}-{commit_dir.name}"))
+        (out / f"{oid}.tar.gz").write_bytes(_tarball(files, f"{repo}-{oid}"))
+        (out / f"{oid}.objects.json").write_text(json.dumps({k: [t, c.hex()] for k, (t, c) in objects.items()}),
+                                                 encoding="utf-8")
         names.append(f"{host}/{owner}/{repo}")
     return sorted(set(names))
 
 
 class LocalGitSource:
-    """Test mode: answers the archive URLs `check` asks for from a directory build_test_host wrote."""
+    """Test mode: answers the archive URLs `check` asks for, and the commit's objects, from a
+    directory build_test_host wrote."""
 
     def __init__(self, root: Path):
         self.root = Path(root) / "git"
@@ -430,6 +504,12 @@ class LocalGitSource:
         if ".." in segs or not _COMMIT.fullmatch(sha) or not path.is_file():
             raise StaticError("HTTP 404")
         return path.read_bytes()
+
+    def commit_objects(self, host: str, owner: str, repo: str, sha: str) -> dict[str, tuple[str, bytes]]:
+        path = self.root / host / owner / repo / f"{sha}.objects.json"
+        if not _COMMIT.fullmatch(sha) or ".." in (owner, repo) or not path.is_file():
+            raise git_objects.GitError("the host has no such commit")
+        return {k: (t, bytes.fromhex(c)) for k, (t, c) in json.loads(path.read_text(encoding="utf-8")).items()}
 
     def json(self, url: str) -> Any:
         raise StaticError("HTTP 404")

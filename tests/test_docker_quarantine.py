@@ -144,8 +144,8 @@ def test_the_benign_extension_is_no_harm_observed(key, tmp_path):
 
 def test_a_skill_that_writes_a_git_hook_is_malicious(key, tmp_path):
     result = detonate("git", "github.com/stella-quarantine-test/skills#skills/repo-helper",
-                      "9c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9d", key, tmp_path / "out",
-                      previous="5e0b3f4c7a1d2e9f8b6c0d1e2f3a4b5c6d7e8f90", test_packages=FIXTURES, kind="agent_skill")
+                      "3ce2b88ebe30c4568456cb753aa3d659e8557c94", key, tmp_path / "out",
+                      previous="55c8e0a438c1cb06436136772072f7642b921a56", test_packages=FIXTURES, kind="agent_skill")
     doc = result.document
     rules = {r["rule"]: r["detail"] for r in doc["reasons"]}
     assert doc["verdict"] == "malicious", doc["reasons"]

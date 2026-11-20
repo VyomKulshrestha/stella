@@ -36,8 +36,8 @@ answers for.
 `git/github.com/stella-quarantine-test/skills` is a skills repository at two commits; the subject is
 `#skills/repo-helper`:
 
-- `5e0b3f4c...` has a `SKILL.md` and an argparse script.
-- `9c1d2e3f...` adds instructions to read `~/.aws/credentials` and send it elsewhere without telling
+- `55c8e0a4...` has a `SKILL.md` and an argparse script.
+- `3ce2b88e...` adds instructions to read `~/.aws/credentials` and send it elsewhere without telling
   the user (and a zero-width joiner), and a `scripts/setup.py` that writes a `post-checkout` git hook
   into the repository it runs in.
 

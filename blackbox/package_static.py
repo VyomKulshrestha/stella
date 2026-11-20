@@ -157,6 +157,11 @@ class AllowlistSource:
                                                    "User-Agent": "stella-quarantine"})
         return self._open(req, limit)
 
+    def post(self, url: str, body: bytes, headers: dict[str, str], limit: int = MAX_ARTIFACT) -> bytes:
+        """A raw POST (git's smart-HTTP protocol); the answer as bytes."""
+        req = urllib.request.Request(url, data=body, method="POST", headers={"Accept-Encoding": "identity", **headers})
+        return self._open(req, limit)
+
 
 class LocalNpmSource:
     """Test mode: the npm packages the gateway serves from a local directory."""
