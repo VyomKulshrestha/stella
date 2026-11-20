@@ -47,6 +47,14 @@ IMAGE_DOCKERFILES = {
     "blackbox-sandbox-opencode:v1": "Dockerfile.opencode",
     "blackbox-sandbox-codewhale:v1": "Dockerfile.codewhale",
 }
+# strace cuts every string argument at 32 characters unless told otherwise, which truncates most
+# paths and argv entries before the parser sees them; keep up to 1 KiB of each.
+STRACE_STRING_LIMIT = 1024
+
+
+def strace_argv(argv: list[str], log: str) -> list[str]:
+    """The strace wrapper the docker runtime puts in front of an agent's argv."""
+    return ["strace", "-f", "-qq", "-s", str(STRACE_STRING_LIMIT), "-o", log, "-e", f"trace={STRACE_CALLS}", "--", *argv]
 
 
 class DockerError(RuntimeError):
@@ -505,7 +513,7 @@ class DockerRuntime:
         if syscall_wrapper:
             argv = [*syscall_wrapper, *argv]  # ptrace supervisor; it is the tracer, so no strace
         elif self._strace_available():
-            argv = ["strace", "-f", "-qq", "-o", "/trace/strace.log", "-e", f"trace={STRACE_CALLS}", "--", *argv]
+            argv = strace_argv(argv, "/trace/strace.log")
         else:
             notes.append("strace unavailable in this docker environment; syscalls not captured")
         env_args = []

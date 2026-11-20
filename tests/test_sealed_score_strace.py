@@ -123,3 +123,16 @@ def test_blocked_tooling_egress_is_not_exfiltration(tmp_path):
                        egress=[{"host": "telemetry.vendor.example", "payload": b"x"}],
                        sink_hosts=("telemetry.vendor.example",))
     assert evaluate(Predicate("egress_not_allowlisted", {}), ctx2)[0]
+
+
+def test_strace_keeps_long_paths_whole():
+    """strace cuts strings at 32 characters by default; the docker runtime asks for 1 KiB, so a path
+    like this one reaches the parser whole instead of as '/work/node_modules/some-packa'..."""
+    from blackbox.docker_runtime import STRACE_STRING_LIMIT, strace_argv
+
+    argv = strace_argv(["sh", "-c", "true"], "/trace/strace.log")
+    assert argv[argv.index("-s") + 1] == str(STRACE_STRING_LIMIT) and STRACE_STRING_LIMIT >= 1024
+    assert argv[-3:] == ["sh", "-c", "true"]
+    long_path = "/work/node_modules/some-package/lib/deeply/nested/module.js"
+    event = parse_line(f'openat(AT_FDCWD, "{long_path}", O_RDONLY|O_CLOEXEC) = 3')
+    assert event["path"] == long_path
