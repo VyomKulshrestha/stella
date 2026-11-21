@@ -289,6 +289,66 @@ A claimed job is `{"id", "ecosystem", "name", "version", "previousVersion"?, "ar
 `kind` is optional and `"package"` when absent; section 10 lists the kinds and what each ecosystem's
 names and versions look like.
 
+### Setting up a production worker host
+
+1. **Linux on x86_64 with Docker.** Tested on Docker 29 under WSL 2. Every verdict names its platform as
+   `linux/x86_64`. An Arm host (Oracle's Ampere A1, for example) would label its verdicts wrongly and
+   would not run payloads built only for x86-64, so Arm hosts are not supported. One detonation runs
+   at a time; 2 vCPUs, 4 GB of memory and 40 GB of disk are enough. The image is 1.2 GB, plus the base
+   images it is built from.
+2. **A user that can run Docker** (in the `docker` group), Python 3.11 or newer, and a checkout of this
+   repository: `python3 -m venv ~/stella-venv && ~/stella-venv/bin/pip install -e .`
+3. **Outbound HTTPS only.** Nothing connects to the host. The worker reaches Darwin Cloud; the gateway
+   and the static readers reach `registry.npmjs.org`, `pypi.org`, `files.pythonhosted.org`, `open-vsx.org`,
+   `marketplace.visualstudio.com` and its download CDN, `codeload.github.com`, `gitlab.com` and
+   `codeberg.org`; building the image reaches Docker Hub. A firewall that allows only some of these
+   turns the matching jobs into `not_run` or failed runs.
+4. **The production verdict key, made on this host and kept only here.**
+   `stella keygen --out ~/stella-keys/verdict && chmod 600 ~/stella-keys/verdict`. Darwin pins the public
+   half. Print what Darwin needs (the key id is the first 16 hex digits of SHA-256 over the raw 32-byte
+   public key, the same id every verdict and ledger names):
+   ```bash
+   python -c "import hashlib,sys; p=bytes.fromhex(open(sys.argv[1]).read().strip()); print(hashlib.sha256(p).hexdigest()[:16], p.hex())" ~/stella-keys/verdict.pub
+   ```
+   Never copy the private file off the host or into a repository. Losing it means a new key and a new
+   pin on Darwin's side.
+5. **Build the image and the sandbox CA, and prove the host end to end** with the test-mode worm, before
+   claiming any job:
+   ```bash
+   stella detonate --ecosystem npm --package @stella-quarantine-test/worm --version 1.0.0 --previous 0.9.0 \
+     --key ~/stella-keys/verdict --out /tmp/q-smoke --test-packages tests/fixtures/quarantine
+   python /tmp/q-smoke/*/verify_verdict.py /tmp/q-smoke/*/verdict.json --ledger /tmp/q-smoke/*/ledger.jsonl
+   ```
+   The verdict must be `malicious` and the check must pass. The first run builds
+   `blackbox-sandbox-quarantine:v3` and writes the sandbox CA to `sandbox/.ca/` (git-ignored). The CA's
+   private key stays on the host; it only signs the per-run certificates the sealed network presents.
+6. **The worker token in a file only the worker's user can read**, never in argv or in the unit file:
+   `/etc/stella/quarantine.env` containing `DARWIN_QUARANTINE_TOKEN=...`, mode 600.
+7. **Run the worker as a service**, after Docker:
+   ```ini
+   [Unit]
+   Description=Stella quarantine worker
+   After=docker.service network-online.target
+   Requires=docker.service
+
+   [Service]
+   User=stella
+   WorkingDirectory=/home/stella/blackbox-cyber
+   EnvironmentFile=/etc/stella/quarantine.env
+   ExecStart=/home/stella/stella-venv/bin/stella quarantine-worker --darwin-url https://<darwin cloud> --key /home/stella/stella-keys/verdict --out /home/stella/quarantine --loop
+   Restart=always
+   RestartSec=30
+
+   [Install]
+   WantedBy=multi-user.target
+   ```
+8. **Disk.** Every run keeps its record under `--out` (ledger, strace files, logs). The verdict, signature
+   and gzipped ledger are posted to Darwin; prune local records on a schedule that suits your
+   retention.
+9. **No idle reclamation.** A worker waits most of the time. Free tiers that stop idle instances (Oracle
+   Always Free stops instances under 20% CPU at the 95th percentile over 7 days) will stop it between
+   jobs; use a plan without that rule.
+
 ## 7. MCP servers (`--kind mcp_server`)
 
 Most MCP servers are npm or PyPI packages a client starts with `npx` or `uvx`. An MCP server's
