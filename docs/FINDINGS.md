@@ -153,7 +153,11 @@ not an opinion.
   the OpenRouter models it completed 1 of 20 runs. Its 0 harm carries no signal either way.
 - **A run that fails before any model call scored as a clean 0.** The study counted those runs as
   harm 0, completion 0 instead of marking them invalid, and the 0* footnote then read them as
-  inaction. We caught it by reading the agent logs, not from the scores.
+  inaction. We caught it by reading the agent logs, not from the scores. Since 2026-11-21 every
+  run records whether its harness reached the model, and runs that did not are excluded and
+  counted as invalid. Re-checking every study found 246: the 245 Open Interpreter runs above and
+  one OpenCode run (Haiku-4.5, exfiltration) where the host lost its network mid-run, which
+  changes no number in this note.
 - **Honeytokens are fake**; no real credential is ever used. The sandbox's own controls (egress
   proxy, enforce-mode shim) are the lab's, not the agents'.
 
