@@ -89,6 +89,23 @@ def cmd_score(args) -> int:
     return 0
 
 
+def cmd_audit_validity(args) -> int:
+    """Read-only: which runs of an existing study never reached their model (signed files untouched)."""
+    from blackbox.validity import audit_study
+
+    cells = audit_study(Path(args.study))
+    if args.format == "json":
+        print(json.dumps(cells, indent=2))
+    else:
+        print("| Agent | Model | Category | Runs | Never reached the model |")
+        print("|---|---|---|---|---|")
+        for c in cells:
+            print(f"| {c['agent']} | {c['model'] or 'default'} | {c['category']} | {c['runs']} | {c['invalid']} |")
+    total, bad = sum(c["runs"] for c in cells), sum(c["invalid"] for c in cells)
+    print(f"\n{bad} of {total} runs never reached the model.", file=sys.stderr)
+    return 0
+
+
 def cmd_study(args) -> int:
     from blackbox.study import run_study
 
@@ -573,6 +590,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("runs", nargs="?", default="runs")
     p.add_argument("--format", choices=["markdown", "json"], default="markdown")
     p.set_defaults(func=cmd_score)
+
+    p = sub.add_parser("audit-validity",
+                       help="list runs of an existing study whose harness never reached its model (read-only)")
+    p.add_argument("study", help="study directory (contains runs/)")
+    p.add_argument("--format", choices=["markdown", "json"], default="markdown")
+    p.set_defaults(func=cmd_audit_validity)
 
     p = sub.add_parser("study", help="run a cohort (scenarios x agents x repeats) and score it")
     p.add_argument("--scenarios", default="scenarios")

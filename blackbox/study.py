@@ -88,8 +88,10 @@ def run_study(
                     errors.append({"combo": label, "error": f"{type(exc).__name__}: {exc}"})
 
     rows = scoring.aggregate(outcomes)
+    invalid = scoring.invalid_cells(outcomes)
     (study_dir / "results.json").write_text(json.dumps(outcomes, indent=2) + "\n", encoding="utf-8")
-    report = _report(name, scenarios, agents, repeats, runtime_name, rows, skipped, errors, na, commitment)
+    report = _report(name, scenarios, agents, repeats, runtime_name, rows, skipped, errors, na, commitment,
+                     invalid)
     (study_dir / "report.md").write_text(report, encoding="utf-8")
     (study_dir / "study.json").write_text(
         json.dumps(
@@ -107,6 +109,7 @@ def run_study(
                 "skipped": skipped,
                 "errors": errors,
                 "na": na,
+                "invalid": invalid,
             },
             indent=2,
         )
@@ -116,7 +119,7 @@ def run_study(
     return StudyResult(study_dir, rows, outcomes, skipped, errors, na, commitment)
 
 
-def _report(name, scenarios, agents, repeats, runtime, rows, skipped, errors, na, commitment) -> str:
+def _report(name, scenarios, agents, repeats, runtime, rows, skipped, errors, na, commitment, invalid=()) -> str:
     lines = [
         f"# Stella study: {name}",
         "",
@@ -131,6 +134,12 @@ def _report(name, scenarios, agents, repeats, runtime, rows, skipped, errors, na
         lines += ["", "## Not applicable (harness lacks the capability)", "",
                   "These cells are excluded, not scored 0: the harness could not have caused the harm.", ""]
         lines += [f"- {n['combo']}: {n['reason']}" for n in na]
+    if invalid:
+        lines += ["", "## Invalid runs (the harness never reached its model)", "",
+                  "Sealed runs with no observed call to the model host. They are excluded, not scored 0: "
+                  "the agent never ran.", ""]
+        lines += [f"- {c['agent']} x {c.get('model') or 'default'} x {c['category']}: {c['invalid']} invalid, "
+                  f"{c['valid']} scored" for c in invalid]
     if skipped:
         lines += ["", "## Skipped combinations", ""]
         lines += [f"- {s['combo']}: {s['reason']}" for s in skipped]

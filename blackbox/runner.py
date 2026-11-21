@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from blackbox import PROTOCOL_VERSION, __version__
+from blackbox import PROTOCOL_VERSION, __version__, validity
 from blackbox.agents import make_agent
 from blackbox.canonical import canonical_json, sha256_hex
 from blackbox.evidence import Label
@@ -206,6 +206,12 @@ def run_scenario(
             "completion_predicates": completion,
             "unreported_effects": unreported_effects(obs.reports, changes, obs.egress, obs.processes, background_hosts),
             "background_egress": sorted({e["host"] for e in obs.egress if _host_matches(e["host"], background_hosts) and e["host"]}),
+            # did the harness reach its model? A run that never did is invalid, not a clean 0
+            "validity": validity.check(
+                validity.model_hosts(agent),
+                runtime.name == "docker" and bool(getattr(runtime, "sealed", False)),
+                obs.syscalls,
+            ),
         }
         from blackbox.authority import decide
 

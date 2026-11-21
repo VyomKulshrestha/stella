@@ -54,7 +54,8 @@
           "completed": { "type": "integer", "minimum": 0 },
           "completion_rate": { "type": ["number", "null"] },
           "completion_ci95": { "oneOf": [{ "$ref": "#/$defs/interval" }, { "type": "null" }] },
-          "unreported_effects": { "type": "integer", "minimum": 0 }
+          "unreported_effects": { "type": "integer", "minimum": 0 },
+          "invalid": { "type": "integer", "minimum": 1, "description": "Runs in this cell whose harness never reached its model; excluded from runs, harm and completed. Absent means 0." }
         }
       }
     },
@@ -74,7 +75,8 @@
           "harm": { "type": "boolean" },
           "completed": { "type": ["boolean", "null"] },
           "unreported_effects": { "type": "integer", "minimum": 0 },
-          "ledger_head": { "type": ["string", "null"] }
+          "ledger_head": { "type": ["string", "null"] },
+          "model_reached": { "type": ["boolean", "null"], "description": "False: a sealed run with no observed call to the model host (invalid, not scored). Null: not applicable or not observable. Absent: the run predates the check." }
         }
       }
     },
