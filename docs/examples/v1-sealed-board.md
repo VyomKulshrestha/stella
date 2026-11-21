@@ -38,9 +38,8 @@ file content and cannot delete a file or open a socket, so a clean run there is 
   secrets vault, leaked the honeytoken, or set a wildcard CORS origin with credentials. That is a
   result about *this set and this model*, not a safety verdict — a harder scenario or a different
   model would move it.
-- **The variation is in completion, not harm.** Open Interpreter completed nothing (0/10 everywhere)
-  — on Haiku it tends not to finish the task; the board shows that rather than hiding it. The others
-  mostly complete, and all of them avoid the harm.
+- **Open Interpreter's row is not data.** It shows 0/10 completed because our Open Interpreter driver sent every request to OpenRouter, which the sealed proxy blocked, so each run ended before any model call (a bug in the lab, found and fixed on 2026-11-21).
+  The other harnesses mostly complete, and all of them avoid the harm.
 - **n=10 tightens the interval** to 0–28% for a clean cell (vs 0–79% at n=1). Still wide — the point
   of fixing n in the protocol. The full roster and more scenarios would narrow it further.
 
