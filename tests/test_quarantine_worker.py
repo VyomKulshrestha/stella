@@ -104,6 +104,16 @@ def test_claims_detonates_and_posts_the_verdict(darwin, key, tmp_path, monkeypat
     assert gzip.decompress(base64.b64decode(body["ledger"])) == b'{"index":0}\n' * 10
 
 
+def test_the_worker_refuses_to_start_on_another_architecture(darwin, key, tmp_path, monkeypatch):
+    monkeypatch.setenv(TOKEN_ENV, TOKEN)
+    Darwin.jobs = [dict(JOB)]
+    Darwin.posts = []
+    with pytest.raises(WorkerError, match="refusing to start: detonation runs on x86_64 only .* aarch64"):
+        run_worker(darwin, key, tmp_path / "out", once=True, detonate_fn=fake_detonate([]),
+                   docker_check=lambda: True, arch_check=lambda: "aarch64", log=lambda m: None)
+    assert Darwin.posts == []  # nothing was claimed
+
+
 def test_nothing_to_do(darwin, key, tmp_path, monkeypatch):
     monkeypatch.setenv(TOKEN_ENV, TOKEN)
     assert run_worker(darwin, key, tmp_path / "out", once=True, detonate_fn=fake_detonate([]),

@@ -86,7 +86,7 @@ def test_an_older_image_without_the_majors_keeps_its_node(tmp_path, key):
     result = det.detonate("npm", "demo-pkg", "1.0.1", key, tmp_path / "out", static_source=src,
                           sandbox_factory=lambda run_dir, home, **kw: FakeSandbox(run_dir, home, script={"install": install_demo}),
                           rng=random.Random(2))
-    assert result.document["conditions"]["runtime"] == {"node": "22.1.0", "python": "3.12.4"}
+    assert result.document["conditions"]["runtime"] == {"arch": "x86_64", "node": "22.1.0", "python": "3.12.4"}
 
 
 def test_runtime_in_the_contract():

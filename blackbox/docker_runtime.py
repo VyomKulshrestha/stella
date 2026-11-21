@@ -128,6 +128,16 @@ def docker_available() -> bool:
         return False
 
 
+def docker_arch() -> str | None:
+    """The CPU architecture the Docker server reports (`x86_64`, `aarch64`, ...), or None if unknown."""
+    try:
+        proc = _docker(["info", "--format", "{{.Architecture}}"], timeout=20, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    arch = proc.stdout.strip()
+    return arch if proc.returncode == 0 and arch else None
+
+
 class DockerRuntime:
     name = "docker"
     _strace_ok: bool | None = None

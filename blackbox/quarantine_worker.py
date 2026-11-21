@@ -167,6 +167,7 @@ def process_job(client: DarwinClient, job: dict[str, Any], key_path: Path, out_d
 def run_worker(darwin_url: str, key_path: Path, out_dir: Path, once: bool, worker: str | None = None,
                poll_seconds: int = 30, seconds: int | None = None, detonate_fn: Callable[..., Any] | None = None,
                docker_check: Callable[[], bool] | None = None, max_jobs: int | None = None,
+               arch_check: Callable[[], str | None] | None = None,
                log: Callable[[str], None] | None = None, sleep: Callable[[float], None] = time.sleep) -> int:
     """Claim and detonate until there is nothing to do (`once`: at most one job) or forever (loop)."""
     from blackbox import detonate as det
@@ -176,6 +177,10 @@ def run_worker(darwin_url: str, key_path: Path, out_dir: Path, once: bool, worke
     client = DarwinClient(check_url(darwin_url), read_token())
     if not (docker_check or docker_available)():
         raise WorkerError("docker is not available; the worker only runs packages inside the docker runtime")
+    try:
+        det.check_architecture(arch_check)
+    except det.DetonationError as exc:
+        raise WorkerError(f"refusing to start: {exc}") from exc
     if not Path(key_path).exists():
         raise WorkerError(f"no signing key at {key_path}")
     worker = worker or f"stella-{socket.gethostname()[:40]}"

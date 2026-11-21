@@ -250,8 +250,8 @@ def document_errors(doc: Any) -> list[str]:
             if not isinstance(runtime, dict):
                 out.append("conditions.runtime: expected an object")
             else:
-                _keys(runtime, (), ("node", "python"), "conditions.runtime", out)
-                for key in ("node", "python"):
+                _keys(runtime, (), ("arch", "node", "python"), "conditions.runtime", out)
+                for key in ("arch", "node", "python"):
                     if key in runtime:
                         _str(runtime[key], f"conditions.runtime.{key}", out)
         _str_list(conditions.get("phases"), "conditions.phases", out)

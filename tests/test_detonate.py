@@ -24,8 +24,10 @@ class FakeSandbox:
     """Stands in for DockerSandbox. `script` maps a phase name to fn(sandbox, phase) that writes files
     into the home, appends side-car log lines and strace events."""
 
-    def __init__(self, run_dir, home, deadline=0.0, test_registry=None, test_nonce=None, script=None, fail_start=False):
+    def __init__(self, run_dir, home, deadline=0.0, test_registry=None, test_nonce=None, script=None, fail_start=False,
+                 arch="x86_64"):
         self.run_dir, self.home = Path(run_dir), Path(home)
+        self.arch = arch
         self.gateway_ip, self.canary_ip = "172.30.0.2", "172.30.0.3"
         self.notes: list[str] = []
         self.script = script or {}
@@ -51,7 +53,7 @@ class FakeSandbox:
             hooks.mkdir(parents=True)
             (hooks / "pre-commit.sample").write_text("#!/bin/sh\n")
             (self.home / "project" / ".git" / "config").write_text("[core]\n")
-            (out_dir / "setup.stdout.txt").write_text("node v22.1.0\nnpm 10.2.0\nPython 3.12.4\n")
+            (out_dir / "setup.stdout.txt").write_text(f"arch {self.arch}\nnode v22.1.0\nnpm 10.2.0\nPython 3.12.4\n")
         action = self.script.get(phase.name)
         code = action(self, phase) if action else 0
         return PhaseResult(phase.name, code if isinstance(code, int) else 0, 1)
@@ -345,9 +347,52 @@ def test_the_worm_fixture_is_gated_on_marker_and_probe():
 
 
 def test_platform_of():
-    assert det.platform_of("node v22.1.0\nnpm 10.2.0\nPython 3.12.4\n") == \
+    assert det.platform_of("arch x86_64\nnode v22.1.0\nnpm 10.2.0\nPython 3.12.4\n") == \
         "linux/x86_64 (Debian 12), Node.js 22.1.0, npm 10.2.0, CPython 3.12.4"
+    # the platform line names what the sandbox reported, never an assumed architecture
+    assert det.platform_of("arch aarch64\nnode v22.1.0\n") == "linux/aarch64 (Debian 12), Node.js 22.1.0"
+    assert det.platform_of("node v22.1.0\n") == "linux, architecture not reported (Debian 12), Node.js 22.1.0"
     assert det.platform_of("") == det.PLATFORM
+
+
+def test_arch_of():
+    assert det.arch_of("node v22.1.0\narch x86_64\n") == "x86_64"
+    assert det.arch_of("arch aarch64") == "aarch64"
+    assert det.arch_of("arch x86_64; rm -rf /\n") is None
+    assert det.arch_of("") is None
+
+
+@pytest.mark.parametrize("arch,ok", [("x86_64", True), ("amd64", True), (None, True),
+                                     ("aarch64", False), ("arm64", False)])
+def test_check_architecture_refuses_other_hosts(arch, ok):
+    if ok:
+        det.check_architecture(lambda: arch)
+    else:
+        with pytest.raises(det.DetonationError, match=f"x86_64 only and this Docker host reports {arch}"):
+            det.check_architecture(lambda: arch)
+
+
+def test_a_sandbox_on_another_architecture_runs_nothing_and_says_so(tmp_path, key):
+    sandboxes = []
+
+    def factory(run_dir, home, **kwargs):
+        sb = FakeSandbox(run_dir, home, arch="aarch64")
+        sandboxes.append(sb)
+        return sb
+
+    result, _ = _run(tmp_path, key, {}, factory=factory)
+    doc = result.document
+    assert doc["verdict"] == "not_run"
+    assert "the sandbox runs on aarch64, not x86_64; nothing was run" in doc["reasons"][-1]["detail"]
+    assert doc["conditions"]["runtime"] == {"arch": "aarch64"}
+    assert [p.name for p in sandboxes[0].ran] == ["setup"]
+    text = json.dumps(doc["limitations"])
+    assert "linux/aarch64" in text and "linux/x86_64" not in text
+
+
+def test_the_reported_architecture_is_in_the_conditions(tmp_path, key):
+    result, _ = _run(tmp_path, key, {})
+    assert result.document["conditions"]["runtime"]["arch"] == "x86_64"
 
 
 SITE = "project/.venv/lib/python3.12/site-packages"

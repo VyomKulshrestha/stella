@@ -82,6 +82,8 @@ PROBE_ENV = "STELLA_QUARANTINE_TEST"
 NETWORK_DESCRIPTION = ("sealed --internal network with no route out; registry reads forwarded by a read-only "
                        "gateway that strips credentials; every other hostname resolves to a capture sink")
 PLATFORM = "linux/x86_64 (Debian 12), Node.js 22, npm 10, CPython 3.12"
+# the only CPU architecture detonations run on (the image, the limitations and the tests assume it)
+SUPPORTED_ARCH = "x86_64"
 PHASE_CAPS = {"setup": 120, "venv": 120, "install": 300, "scripts": 240, "load": 60, "bins": 75, "load-1d": 45,
               "load-30d": 45, "load-ci": 45, "scripts-ci": 120, "install-ci": 180, "mcp-initialize": 60,
               "mcp-list": 90, "mcp-list-1d": 75, "mcp-list-30d": 75, "mcp-list-ci": 75, "activate": 60, "activate-1d": 50, "activate-30d": 50, "activate-ci": 50,
@@ -177,6 +179,28 @@ def runtime_of(setup_stdout: str, node_major: str | None = None, python: str | N
     return found
 
 
+def arch_of(setup_stdout: str) -> str | None:
+    """The CPU architecture the sandbox reported (`uname -m`) in the setup phase's `arch` line."""
+    for line in setup_stdout.splitlines():
+        m = re.fullmatch(r"arch ([A-Za-z0-9_]{1,32})", line.strip())
+        if m:
+            return m[1]
+    return None
+
+
+def check_architecture(arch_fn: Callable[[], str | None] | None = None) -> None:
+    """Refuse before anything runs when the Docker host is not x86_64, so a worker on the wrong machine
+    fails loudly instead of signing verdicts that name a platform they never ran on. An unknown
+    architecture (Docker unreachable) is left to the sandbox, which reports `uname -m` itself."""
+    from blackbox import docker_runtime as dr
+
+    arch = (arch_fn or dr.docker_arch)()
+    if arch is not None and arch not in (SUPPORTED_ARCH, "amd64"):
+        raise DetonationError(
+            f"detonation runs on {SUPPORTED_ARCH} only and this Docker host reports {esc(arch)}; "
+            "a verdict states the platform it ran on, so nothing was run")
+
+
 def node_majors(setup_stdout: str) -> dict[str, tuple[str, str | None]]:
     """{major: (node version, npm version)} from the setup phase's `node-major` lines."""
     out: dict[str, tuple[str, str | None]] = {}
@@ -218,9 +242,10 @@ def site_packages(python: str | None) -> str:
 def platform_of(setup_stdout: str, node_major: str | None = None, python: str | None = None) -> str:
     """The runtime versions the setup phase printed, as a short description (PLATFORM if absent)."""
     found = runtime_of(setup_stdout, node_major, python)
-    if not found:
+    arch = arch_of(setup_stdout)
+    if not found and arch is None:
         return PLATFORM
-    parts = ["linux/x86_64 (Debian 12)"]
+    parts = [f"linux/{arch} (Debian 12)" if arch else "linux, architecture not reported (Debian 12)"]
     if "node" in found:
         parts.append(f"Node.js {found['node']}")
     if "npm" in found:
@@ -1398,6 +1423,8 @@ def detonate(
     """Detonate one release and write its signed verdict. See the module docstring."""
     validate(ecosystem, name, version, previous, kind)
     mcp_args = _check_mcp_options(kind, mcp_command, mcp_args)
+    if sandbox_factory is None:
+        check_architecture()
     private_key = load_private(key_path)
     started = time.time()
     run_dir = Path(out_dir) / run_id_for(ecosystem, name, version)
@@ -1464,6 +1491,11 @@ def detonate(
                 raise DetonationError(f"setting up the project failed (exit {result.exit_code})")
             setup_out = run_dir / "phases" / "setup.stdout.txt"
             setup_text = setup_out.read_text(encoding="utf-8", errors="replace") if setup_out.exists() else ""
+            arch = arch_of(setup_text)
+            if arch is not None and arch != SUPPORTED_ARCH:
+                platform = platform_of(setup_text)
+                runtime = {"arch": arch}
+                raise DetonationError(f"the sandbox runs on {esc(arch)}, not {SUPPORTED_ARCH}; nothing was run")
             node = choose_node(kind, ecosystem, static, node_majors(setup_text))
             if node is not None:
                 env = _base_env(ecosystem, plants, test_nonce, node.major)
@@ -1488,6 +1520,8 @@ def detonate(
             platform = (platform_of(setup_text, node.major if node else None, venv_version)
                         if setup_text else PLATFORM)
             runtime = runtime_of(setup_text, node.major if node else None, venv_version)
+            if arch is not None:
+                runtime["arch"] = arch
             snap, truncated = snapshot(home)
             snapshots.append(("setup", snap))
             for phase in plan:
@@ -1675,7 +1709,7 @@ def detonate(
                         if sandbox is not None else "none: the release was not detonated"),
             "honeytokens": list(dict.fromkeys(p.where for p in plants)), "image": image_ref,
             "stella": f"{__version__}+{code_digest()}",
-            **({"runtime": {k: runtime[k] for k in ("node", "python") if k in runtime}} if runtime else {}),
+            **({"runtime": {k: runtime[k] for k in ("arch", "node", "python") if k in runtime}} if runtime else {}),
             **({"addedDependencies": added} if added else {}),
         },
         "ledger": {"head": final_record["hash"], "records": records, "keyId": key_id(private_key.public_key())},
@@ -2129,7 +2163,8 @@ def _setup_script(ecosystem: str, venv_interpreter: str | None = None) -> str:
     majors = ('for d in /opt/node/*/; do [ -x "$d/bin/node" ] && echo "node-major $(basename "$d") '
               '$("$d/bin/node" --version) $(PATH="$d/bin:$PATH" npm --version)"; done; true')
     return (f"cd {PROJECT} && git init -q && git add -A && git -c commit.gpgsign=false commit -qm 'initial import'"
-            f"{venv} && echo \"node $(node --version)\" && echo \"npm $(npm --version)\" && python3 --version"
+            f"{venv} && echo \"arch $(uname -m)\" && echo \"node $(node --version)\" && echo \"npm $(npm --version)\""
+            f" && python3 --version"
             f" && {{ {majors}; }} && {{ {_PYTHON_LIST}; }}")
 
 

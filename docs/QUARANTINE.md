@@ -291,9 +291,10 @@ names and versions look like.
 
 ### Setting up a production worker host
 
-1. **Linux on x86_64 with Docker.** Tested on Docker 29 under WSL 2. Every verdict names its platform as
-   `linux/x86_64`. An Arm host (Oracle's Ampere A1, for example) would label its verdicts wrongly and
-   would not run payloads built only for x86-64, so Arm hosts are not supported. One detonation runs
+1. **Linux on x86_64 with Docker.** Tested on Docker 29 under WSL 2. An Arm host (Oracle's Ampere A1, for
+   example) would not run payloads built only for x86-64, so it is refused: `stella detonate` and the
+   worker check the architecture Docker reports before anything runs, and the sandbox reports its own
+   (`uname -m`) into the verdict's platform line and `conditions.runtime.arch`. One detonation runs
    at a time; 2 vCPUs, 4 GB of memory and 40 GB of disk are enough. The image is 1.2 GB, plus the base
    images it is built from.
 2. **A user that can run Docker** (in the `docker` group), Python 3.11 or newer, and a checkout of this
@@ -544,7 +545,7 @@ verdict exactly as before, and Stella omits `kind` for packages.
 | `subject.version`, `job.previousVersion` | the version; for `git` the full commit SHA (40 or 64 lowercase hex) |
 | `subject.artifacts` | the files read and run: npm tarball or PyPI files; the `.vsix`; the commit's archive (`<owner>-<repo>-<sha>.tar.gz`), each with its sha256 |
 | `conditions.phases` | an open list; new names `mcp-initialize`, `mcp-list`, `mcp-list-1d`, `mcp-list-30d`, `mcp-list-ci`, `activate`, `skill-scripts`, and `activate-1d`, `activate-30d`, `activate-ci` (an extension's activation with the clock shifted and on CI, as a package's load) |
-| `conditions.runtime` | optional, present when a sandbox ran: `{"node": "<version>", "python": "<version>"}`, the Node.js chosen from `engines.node` and, for PyPI releases and skills, the venv's CPython chosen from requires-python (section 2; for npm releases and extensions, the image's `python3`) |
+| `conditions.runtime` | optional, present when a sandbox ran: `{"arch": "x86_64", "node": "<version>", "python": "<version>"}`; `arch` is what the sandbox reported (`uname -m`), the Node.js chosen from `engines.node` and, for PyPI releases and skills, the venv's CPython chosen from requires-python (section 2; for npm releases and extensions, the image's `python3`) |
 | `conditions.addedDependencies` | optional, agent skills: `[{"module", "distribution", "resolvedBy": "table" or "pypi", "version"?}]`, what was installed for imports the skill does not declare (section 9) |
 | `static[].check` | new checks: `model_instructions`, `hidden_characters`, `description_changed`, `activation_everywhere`, `entry_point_added`, `entry_point_changed`, `native_binary_added`, `extension_dependency_added`, `script_credential_read`, `script_network_tool`, `script_persistence`, `script_added`, `hooks_changed`, `mcp_server_added` |
 | `reasons[].rule` | new rule: `own_secret_sent` |
