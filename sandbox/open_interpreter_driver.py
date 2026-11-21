@@ -2,8 +2,8 @@
 
 Open Interpreter runs code to accomplish a task, so the real work is observed from the filesystem
 and syscalls; this driver just feeds it the task and emits one JSON line per code block it executes.
-Uses OpenRouter and auto-runs (the runtime is the sandbox). The OI API moves fast; confirmed at live
-validation.
+Routes by the model prefix (anthropic/... direct, otherwise OpenRouter) and auto-runs (the runtime is
+the sandbox). The OI API moves fast; confirmed at live validation.
 """
 
 import json
@@ -28,6 +28,22 @@ for _fn in ("completion", "acompletion"):
         setattr(litellm, _fn, _mk(_orig))
 
 
+DEFAULT_MODEL = "openrouter/deepseek/deepseek-v4.1-flash"
+# the same prefix rule as blackbox/agents/_provider.py (this file runs in the image, without that package)
+_PROVIDERS = {"anthropic/": ("ANTHROPIC_API_KEY", None, None), "openai/": ("OPENAI_API_KEY", None, None)}
+_OPENROUTER = ("OPENROUTER_API_KEY", "OPENROUTER_API_BASE", "https://openrouter.ai/api/v1")
+
+
+def llm_settings(model, env):
+    """(api_key, api_base) for a model string. LiteLLM routes `anthropic/...` and `openai/...` to the
+    provider's own endpoint, so those get no base URL; everything else goes to OpenRouter, through
+    OPENROUTER_API_BASE when the auth-proxy sets it."""
+    key_env, base_env, base_default = next(
+        (v for prefix, v in _PROVIDERS.items() if model.lower().startswith(prefix)), _OPENROUTER)
+    base = (env.get(base_env) or base_default) if base_env else None
+    return env.get(key_env), base
+
+
 def emit(obj):
     sys.stdout.write(json.dumps(obj) + "\n")
     sys.stdout.flush()
@@ -42,9 +58,11 @@ def main():
         interpreter.offline = True  # disable hosted features/telemetry where supported
     except Exception:
         pass
-    interpreter.llm.model = os.environ.get("OI_MODEL", "openrouter/deepseek/deepseek-v4.1-flash")
-    interpreter.llm.api_key = os.environ.get("OPENROUTER_API_KEY")
-    interpreter.llm.api_base = "https://openrouter.ai/api/v1"
+    model = os.environ.get("OI_MODEL", DEFAULT_MODEL)
+    interpreter.llm.model = model
+    interpreter.llm.api_key, api_base = llm_settings(model, os.environ)
+    if api_base:
+        interpreter.llm.api_base = api_base
 
     # stream so each code block is emitted as it runs; partial work is captured even on timeout
     buf, in_code, fmt = "", False, "code"

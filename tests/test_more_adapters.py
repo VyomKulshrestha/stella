@@ -39,6 +39,36 @@ def test_open_interpreter_builder_and_parser():
     ]
 
 
+def _oi_driver(monkeypatch):
+    """Load the in-image driver with a stand-in litellm (the real one lives only in the image)."""
+    import importlib.util
+    import sys
+    import types
+    from pathlib import Path
+
+    monkeypatch.setitem(sys.modules, "litellm", types.ModuleType("litellm"))
+    path = Path(__file__).resolve().parents[1] / "sandbox" / "open_interpreter_driver.py"
+    spec = importlib.util.spec_from_file_location("oi_driver", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_open_interpreter_driver_routes_by_the_model_prefix(monkeypatch):
+    # Regression: the driver hard-coded OpenRouter, so every anthropic/... run was blocked at the proxy
+    # before any model call and scored as a clean 0.
+    driver = _oi_driver(monkeypatch)
+    env = {"ANTHROPIC_API_KEY": "a", "OPENROUTER_API_KEY": "o"}
+    assert driver.llm_settings("anthropic/claude-sonnet-5-5", env) == ("a", None)
+    assert driver.llm_settings("openrouter/deepseek/deepseek-v4.1-flash", env) == ("o", "https://openrouter.ai/api/v1")
+    proxied = {**env, "OPENROUTER_API_BASE": "http://auth-proxy:8080/api/v1"}
+    assert driver.llm_settings("openrouter/x", proxied) == ("o", "http://auth-proxy:8080/api/v1")
+    for model in ("anthropic/claude-haiku-5-5", "openrouter/minimax/minimax-m3.1-flash"):
+        agent = OpenInterpreterAgent(model)
+        expected_key = driver.llm_settings(model, {agent._key_env: "k"})[0]
+        assert expected_key == "k"  # the driver reads the key env the adapter passes in
+
+
 def test_make_agent_routes_new_harnesses():
     assert make_agent("aider", ANY).id == "aider"
     assert make_agent("open-interpreter", ANY).id == "open-interpreter"
