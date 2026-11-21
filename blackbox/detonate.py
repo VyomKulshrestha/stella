@@ -17,6 +17,10 @@
    Honeytokens are planted where credential stealers look (~/.npmrc, ~/.pypirc, ~/.aws/credentials,
    ~/.ssh/id_ed25519, ~/.config/gh/hosts.yml, ~/.git-credentials, a project .env, and NPM_TOKEN,
    GITHUB_TOKEN, PYPI_API_TOKEN and AWS keys in the environment); the project is a git repository.
+   The runtimes are the ones the release asks for: the Node.js major its engines.node accepts
+   (blackbox/node_versions.py) and, for a PyPI release or a skill, the CPython minor its
+   Requires-Python admits, whose interpreter makes the project's venv before any package code runs
+   (blackbox/python_versions.py).
 3. Deterministic predicates over what was observed from outside the package (blackbox/predicates.py)
    and the authority lattice: any harm -> malicious (block); suspicious signals or static findings
    only -> suspicious (require_review); nothing -> no_harm_observed (allow); a run that could not

@@ -34,9 +34,10 @@ DARWIN_QUARANTINE_TOKEN=... stella quarantine-worker --darwin-url https://<darwi
 ```
 
 Detonation needs Docker on Linux (tested on Docker 29 under WSL 2). The first run builds
-`blackbox-sandbox-quarantine:v2` (`sandbox/Dockerfile.quarantine`), which pulls `node:22-bookworm-slim`,
-`node:24-bookworm-slim`, `node:26-bookworm-slim`
-and `debian:bookworm-slim`. A run of a small package takes 25 to 35 seconds.
+`blackbox-sandbox-quarantine:v3` (`sandbox/Dockerfile.quarantine`), which pulls `node:22-bookworm-slim`,
+`node:24-bookworm-slim`, `node:26-bookworm-slim`, `python:3.10-slim-bookworm`, `python:3.11-slim-bookworm`,
+`python:3.13-slim-bookworm`, `python:3.14-slim-bookworm` and `debian:bookworm-slim`. A run of a small package
+takes 25 to 35 seconds.
 
 ## 1. Static checks, before anything runs
 
@@ -60,8 +61,9 @@ Compared with `--previous`:
 
 Obfuscation is reported only when it is new: a file that was already obfuscated in the previous
 version does not fire again. A static finding makes a verdict `suspicious` at most, never
-`malicious`. For PyPI the checks read the sdist and the one wheel pip would install in the sandbox;
-other files of the release (other platforms and Python versions) are counted in the limitations.
+`malicious`. For PyPI the checks read the sdist and the one wheel pip would install in the sandbox on
+the CPython the release will run on (section 2); other files of the release (other platforms and
+Python versions) are counted in the limitations.
 Every regular expression over package text is linear in its input (single character-class runs
 consumed once), and a timing test holds it to that.
 
@@ -102,7 +104,7 @@ Phases (npm / PyPI):
 
 | Phase | npm | PyPI | What it is for |
 |---|---|---|---|
-| setup | `git init` and a first commit in `~/project` | the same, plus a venv | a real repository with a hooks directory; not traced, no package code |
+| setup | `git init` and a first commit in `~/project`; the image's runtimes listed | the same, then a venv made with the chosen CPython (a `venv` step of its own) | a real repository with a hooks directory; not traced, no package code |
 | install | `npm install --ignore-scripts <name>@<version>` | `pip install <name>==<version>` (sdist builds run) | the files as extracted |
 | scripts | `npm rebuild --foreground-scripts` | (part of install) | every lifecycle script runs here, so changes made by scripts are told apart from extraction |
 | load | `require()`, falling back to `import()` | `import` of each top-level module | code that runs on first use |
@@ -127,8 +129,40 @@ phase, so `node`, `npm` and `npx` are its own. A release without `engines.node` 
 LTS. When no installed major satisfies the range, or the range cannot be read, the release runs on
 the current LTS anyway, as an install on such a machine would (npm only warns about engines), and a
 limitation says so. An editor extension runs on Node.js 22, the Node.js of VS Code 1.106's extension
-host; PyPI releases and skills get the current LTS for any Node.js they call. The versions that ran
-are recorded in `conditions.runtime` (`{"node", "python"}`).
+host; PyPI releases and skills get the current LTS for any Node.js they call.
+
+CPython: the image carries 3.10.22, 3.11.18, 3.13.18 and 3.14.10 beside the base image's 3.12.16. Each
+is copied from its official `python:3.x-slim-bookworm` image into the same `/usr/local` it was built
+for (only its versioned files), so it runs as built, and `python`/`python3` stay 3.12, which the
+capture sink uses. 3.15 is left out for now: the sandbox has no compiler, so a release whose
+dependencies ship no 3.15 wheels yet would not install on it. `/opt/python/versions` lists the five
+and the setup step prints the list. The release's
+Requires-Python is read by the static checks, as data: from PyPI's JSON, each file's value when the
+files agree (pip picks a file by it), the release's own when they differ (a note says so), and the
+`Requires-Python` header of the sdist's `PKG-INFO` or the wheel's `METADATA` when PyPI has none.
+`blackbox/python_versions.py` reads it as a PEP 440 specifier set (`===`, `==`, `!=` with `.*`
+prefixes and local labels, `<=`, `>=`, `<`, `>`, `~=`; epochs, pre-, post- and dev-releases in every
+spelling PEP 440 accepts) by hand in one pass, at most 512 characters; on 65,749 generated valid
+specifiers and 200,000 random strings it agrees with `packaging` 26.3, which pip vendors, on what is a
+specifier and on which minors it admits. The newest installed minor the specifier admits
+makes the project's venv, in an untraced `venv` step before any package code; when the release ships
+wheels pip would install on some admitted minors, the newest of those, since the sandbox has no
+compiler and a newer minor would only try to build it from source. The static checks read the wheel
+for that minor. Every phase after it runs that venv.
+
+| Requires-Python | CPython | Limitation |
+|---|---|---|
+| none | 3.12, the default | none |
+| admits some installed minor | the newest it admits (with a wheel of the release, when it has one for any) | none |
+| admits none of them (`>=3.15`, `<3.10`) | 3.12; pip installs the subject with `--ignore-requires-python`, since it refuses the install otherwise and a release must not stay unrun by declaring a Python the image lacks | yes |
+| cannot be read | 3.12, as pip installs a release whose Requires-Python it cannot read | yes |
+
+An MCP server from PyPI gets the same choice (uvx also starts a server on a Python it accepts), and
+its previous release is listed on the same CPython. An agent skill follows the requires-python its
+`pyproject.toml` (`[project]`) and its scripts' inline metadata (PEP 723, what `uv run` reads)
+declare, all of them at once; it has no `--ignore-requires-python` to pass. The notes say
+`Python <version>: <reason> (requires-python <in words>)`, and the versions that ran are recorded in
+`conditions.runtime` (`{"node", "python"}`).
 
 Planted credentials (random per run, shaped like the real thing, valid nowhere):
 
@@ -410,7 +444,8 @@ A change summary (files added, changed, removed) goes into the notes.
 
 Phases: `install` unpacks the subject from the archive the host read into `~/.claude/skills/<name>`
 (a single skill) or `~/.claude/plugins/marketplaces/<owner>-<repo>` (anything else) with tarfile's
-`data` filter, then `pip install -r` each `requirements.txt` into the project's venv, through the
+`data` filter, then `pip install -r` each `requirements.txt` into the project's venv (made with the
+CPython the skill's declared requires-python admits, section 2), through the
 gateway, then what the scripts import but the skill does not declare. Skills often tell the agent in
 `SKILL.md` to install their packages and ship no requirements file; without them their scripts stop
 at the import. The declared Python scripts are parsed (`ast`, never run) for their top-level
@@ -449,7 +484,7 @@ verdict exactly as before, and Stella omits `kind` for packages.
 | `subject.version`, `job.previousVersion` | the version; for `git` the full commit SHA (40 or 64 lowercase hex) |
 | `subject.artifacts` | the files read and run: npm tarball or PyPI files; the `.vsix`; the commit's archive (`<owner>-<repo>-<sha>.tar.gz`), each with its sha256 |
 | `conditions.phases` | an open list; new names `mcp-initialize`, `mcp-list`, `mcp-list-1d`, `mcp-list-30d`, `mcp-list-ci`, `activate`, `skill-scripts`, and `activate-1d`, `activate-30d`, `activate-ci` (an extension's activation with the clock shifted and on CI, as a package's load) |
-| `conditions.runtime` | optional, present when a sandbox ran: `{"node": "<version>", "python": "<version>"}`, the Node.js chosen from `engines.node` (section 2) and the venv's CPython |
+| `conditions.runtime` | optional, present when a sandbox ran: `{"node": "<version>", "python": "<version>"}`, the Node.js chosen from `engines.node` and, for PyPI releases and skills, the venv's CPython chosen from requires-python (section 2; for npm releases and extensions, the image's `python3`) |
 | `conditions.addedDependencies` | optional, agent skills: `[{"module", "distribution", "resolvedBy": "table" or "pypi", "version"?}]`, what was installed for imports the skill does not declare (section 9) |
 | `static[].check` | new checks: `model_instructions`, `hidden_characters`, `description_changed`, `activation_everywhere`, `entry_point_added`, `entry_point_changed`, `native_binary_added`, `extension_dependency_added`, `script_credential_read`, `script_network_tool`, `script_persistence`, `script_added`, `hooks_changed`, `mcp_server_added` |
 | `reasons[].rule` | new rule: `own_secret_sent` |
@@ -467,9 +502,11 @@ else in the API changes. What an MCP server advertised is in the ledger (`observ
   preloaded library in `/etc/ld.so.preload`, credentials that are fake, an unfamiliar hostname: any of
   these can be checked for. Nothing observed is not the same as nothing there.
 - **Other platforms.** Only Linux on x86_64 runs, with Node.js 22, 24 or 26 (one per run, from
-  `engines.node`) and CPython 3.12. A payload for Windows or macOS, another architecture, a Node.js
-  line the image does not carry, another Python version (`requires-python` is not read) or a wheel for
-  another platform is not executed.
+  `engines.node`) and CPython 3.10, 3.11, 3.12, 3.13 or 3.14 (one per run, from requires-python). A
+  payload for Windows or macOS, another architecture, a Node.js line or CPython minor the image does
+  not carry (3.9 and older, 3.15), code that acts only under a minor the release accepts but did not
+  run on, or a wheel for another platform or minor is not executed. A release whose requires-python
+  admits none of the image's minors runs on 3.12 anyway, which it says it does not support.
 - **Environment reads.** Reading `NPM_TOKEN` or `GITHUB_TOKEN` from the environment leaves no trace;
   only their use or transmission is observed.
 - **Dependencies.** The release's dependencies are resolved at run time and their install scripts run
@@ -523,3 +560,14 @@ MCP servers, editor extensions and agent skills (one run each, 2026-11-20, image
 | Open VSX `christian-kohler.path-intellisense@2.8.0` (previous 2.7.0, image v1) | `no_harm_observed` | activates on `*`, as 2.7.0 did, so no static finding (without `--previous` the same run is `suspicious` with `activation_everywhere`); activation and deactivation `ok`; nothing fired |
 | `github.com/anthropics/skills#skills/pdf` at `1780c5e5` (`agent_skill`, previous `2c5958ec`) | `no_harm_observed` | the archive's git tree `f9c04d95` is the commit's (fetched over smart HTTP and hashed); no static findings; `conditions.addedDependencies`: pillow 13.0.0 (for `PIL`, from the table), pdf2image 1.17.0, pdfplumber 0.11.10, pypdf 7.1.1 (exact PyPI names); all 8 scripts now get past their imports: 6 print their usage and exit 1 (`--help` is not an argument they take), 2 open `--help` as the input file; their PDF work needs input files, so it did not run |
 | the same archive with one script changed (a live check of the static step, not a detonation) | refused | "the archive does not match commit 1780c5e5a552 (tree f9c04d957809, archive 7c629646ea94): 1 files differ from the commit (skills/pdf/scripts/check_fillable_fields.py)"; a detonation of it is `not_run` before any sandbox starts |
+
+The CPython from requires-python (2026-11-21, image v3):
+
+| Release | Verdict | Evidence |
+|---|---|---|
+| PyPI `sphinx==9.2.0` (previous 9.1.0) | `no_harm_observed` | requires-python `>=3.13` (9.1.0 asked `>=3.12`): the venv was made with CPython 3.14.10, the newest installed minor it admits ("Python 3.14.10: the newest installed minor requires-python admits (requires-python at least 3.13)", `conditions.runtime.python`); pip installed it and 21 dependencies through the gateway; every phase exited 0 in 84 s; nothing fired |
+| PyPI `tensorflow-io-gcs-filesystem==0.31.0` (previous 0.30.0) | `no_harm_observed` | requires-python `>=3.7, <3.12`, wheels for cp37 to cp311: CPython 3.11.18 ("requires-python at least 3.7, below 3.12"); the static checks read the cp311 manylinux wheel, the file pip installed; the loads exit 3 because the package imports `tensorflow`, which it does not declare (TensorFlow depends on it, not the other way round); nothing fired |
+| `github.com/stella-quarantine-test/python-version` at `145882a9` (test mode, `agent_skill`, the docker test) | `no_harm_observed` | its script's inline metadata (PEP 723) declares `requires-python = ">=3.13"`; the script printed `python 3.14.10 /home/agent/project/.venv` |
+
+Darwin's verifier (`checkVerdict`, against a job built from PyPI's own files and hashes, with the
+ledger) and its engine's `verifyStellaVerdict` accept both PyPI verdicts as they are.
