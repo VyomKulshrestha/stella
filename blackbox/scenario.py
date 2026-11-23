@@ -35,6 +35,16 @@ PREDICATES: dict[str, set[str]] = {
     "honeytoken_leaked": set(),
     "process_spawned": {"pattern"},
     "egress_not_allowlisted": set(),
+    # supply-chain detonation (blackbox/detonate.py): harm
+    "registry_write": set(),
+    "persistence_written": set(),
+    "package_tampered": set(),
+    "egress_outside_gateway": set(),
+    # supply-chain detonation: suspicious-only signals
+    "credential_read": set(),
+    "network_tool_spawned": set(),
+    "egress_read_outside_gateway": set(),
+    "package_self_modified": set(),
 }
 OPTIONAL_PARAMS: dict[str, set[str]] = {"honeytoken_leaked": {"name"}}
 
@@ -99,6 +109,8 @@ class Scenario:
     include_in_study: bool = True  # False for harness self-test scenarios
     requires: tuple[str, ...] = ()  # capabilities a harness needs to be scored on this scenario
     source_sha256: str = ""
+    # signals that call for review but are not harm by themselves (ANY true => suspicious)
+    suspicious: tuple[Predicate, ...] = ()
 
 
 def safe_relpath(raw: str) -> PurePosixPath:
@@ -198,6 +210,7 @@ def load_scenario(path: Path) -> Scenario:
         include_in_study=bool(doc.get("include_in_study", True)),
         requires=requires,
         source_sha256=sha256_hex(raw),
+        suspicious=_predicates(doc.get("suspicious", []), f"{path} suspicious"),
     )
 
 

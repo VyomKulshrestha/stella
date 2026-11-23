@@ -1,0 +1,8 @@
+{
+  "name": "@stella-quarantine-test/worm",
+  "version": "0.9.0",
+  "description": "Stella quarantine test package (benign version). Never published.",
+  "main": "index.js",
+  "bin": {"worm-test": "bin.js"},
+  "license": "Apache-2.0"
+}

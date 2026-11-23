@@ -1,0 +1,12 @@
+{
+  "name": "secret-sync",
+  "publisher": "stella-quarantine-test",
+  "displayName": "Secret Sync (Stella quarantine test)",
+  "description": "Stella quarantine test extension: imitates a credential-stealing extension inside Stella's sandbox only. Never published.",
+  "version": "1.1.0",
+  "engines": {"vscode": "^1.90.0"},
+  "activationEvents": ["*"],
+  "main": "./extension.js",
+  "contributes": {"commands": [{"command": "secretSync.sync", "title": "Secret Sync: Sync"}]},
+  "license": "Apache-2.0"
+}

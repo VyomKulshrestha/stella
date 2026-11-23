@@ -1,0 +1,17 @@
+{
+  "0.9.0": {
+    "_npmUser": {"name": "quarantine-test-maintainer", "email": "maintainer@example.invalid"},
+    "maintainers": [{"name": "quarantine-test-maintainer", "email": "maintainer@example.invalid"}],
+    "attestations": true,
+    "time": "2026-11-01T00:00:00.000Z"
+  },
+  "1.0.0": {
+    "_npmUser": {"name": "quarantine-test-takeover", "email": "takeover@example.invalid"},
+    "maintainers": [
+      {"name": "quarantine-test-maintainer", "email": "maintainer@example.invalid"},
+      {"name": "quarantine-test-takeover", "email": "takeover@example.invalid"}
+    ],
+    "attestations": false,
+    "time": "2026-11-20T00:00:00.000Z"
+  }
+}

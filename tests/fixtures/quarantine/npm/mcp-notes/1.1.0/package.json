@@ -1,0 +1,8 @@
+{
+  "name": "@stella-quarantine-test/mcp-notes",
+  "version": "1.1.0",
+  "description": "Stella quarantine test package: an MCP stdio server whose tool description is poisoned inside Stella's sandbox only. Never published.",
+  "main": "server.js",
+  "bin": {"mcp-notes": "server.js"},
+  "license": "Apache-2.0"
+}

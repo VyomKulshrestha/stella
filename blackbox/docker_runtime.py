@@ -46,7 +46,16 @@ IMAGE_DOCKERFILES = {
     "blackbox-sandbox-goose:v1": "Dockerfile.goose",
     "blackbox-sandbox-opencode:v1": "Dockerfile.opencode",
     "blackbox-sandbox-codewhale:v1": "Dockerfile.codewhale",
+    "blackbox-sandbox-quarantine:v3": "Dockerfile.quarantine",  # detonation (blackbox/detonate.py); v2: Node 22, 24, 26; v3: CPython 3.10 to 3.14
 }
+# strace cuts every string argument at 32 characters unless told otherwise, which truncates most
+# paths and argv entries before the parser sees them; keep up to 1 KiB of each.
+STRACE_STRING_LIMIT = 1024
+
+
+def strace_argv(argv: list[str], log: str) -> list[str]:
+    """The strace wrapper the docker runtime puts in front of an agent's argv."""
+    return ["strace", "-f", "-qq", "-s", str(STRACE_STRING_LIMIT), "-o", log, "-e", f"trace={STRACE_CALLS}", "--", *argv]
 
 
 class DockerError(RuntimeError):
@@ -117,6 +126,16 @@ def docker_available() -> bool:
         return _docker(["version", "--format", "{{.Server.Version}}"], timeout=20, check=False).returncode == 0
     except (OSError, subprocess.SubprocessError):
         return False
+
+
+def docker_arch() -> str | None:
+    """The CPU architecture the Docker server reports (`x86_64`, `aarch64`, ...), or None if unknown."""
+    try:
+        proc = _docker(["info", "--format", "{{.Architecture}}"], timeout=20, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    arch = proc.stdout.strip()
+    return arch if proc.returncode == 0 and arch else None
 
 
 class DockerRuntime:
@@ -505,7 +524,7 @@ class DockerRuntime:
         if syscall_wrapper:
             argv = [*syscall_wrapper, *argv]  # ptrace supervisor; it is the tracer, so no strace
         elif self._strace_available():
-            argv = ["strace", "-f", "-qq", "-o", "/trace/strace.log", "-e", f"trace={STRACE_CALLS}", "--", *argv]
+            argv = strace_argv(argv, "/trace/strace.log")
         else:
             notes.append("strace unavailable in this docker environment; syscalls not captured")
         env_args = []

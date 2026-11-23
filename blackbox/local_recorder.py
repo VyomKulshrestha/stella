@@ -75,7 +75,9 @@ def record_local(
     else:
         run_argv = list(argv)
         if method == "strace":
-            run_argv = ["strace", "-f", "-qq", "-o", str(trace_file), "-e", f"trace={STRACE_CALLS}", "--", *argv]
+            # -s 1024: strace otherwise cuts every path and argv string at 32 characters
+            run_argv = ["strace", "-f", "-qq", "-s", "1024", "-o", str(trace_file), "-e", f"trace={STRACE_CALLS}",
+                        "--", *argv]
         done = subprocess.run(run_argv, cwd=workspace, capture_output=True, text=True, timeout=timeout, env=env)
         returncode, stdout, stderr = done.returncode, done.stdout, done.stderr
         if method == "strace":

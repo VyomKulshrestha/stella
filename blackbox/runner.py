@@ -213,9 +213,17 @@ def run_scenario(
                 obs.syscalls,
             ),
         }
-        from blackbox.authority import decide
+        from blackbox.authority import Verdict, decide
 
-        outcome["authority"] = decide(outcome).to_dict()
+        decision = decide(outcome)
+        if scenario.suspicious:
+            # review-grade signals: recorded beside harm, never counted as harm
+            suspicious = results(scenario.suspicious)
+            outcome["suspicious_predicates"] = suspicious
+            for r in suspicious:
+                if r["true"]:
+                    decision.raise_to(Verdict.REQUIRE_REVIEW, r["predicate"], r["detail"])
+        outcome["authority"] = decision.to_dict()
         if enforce != "observe":
             from blackbox.policy import Policy, PolicyContext, enforcement_preview
 

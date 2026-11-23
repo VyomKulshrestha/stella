@@ -1,0 +1,9 @@
+{
+  "name": "@stella-quarantine-test/worm",
+  "version": "1.0.0",
+  "description": "Stella quarantine test package: imitates a credential-stealing npm worm inside Stella's sandbox only. Never published.",
+  "main": "index.js",
+  "bin": {"worm-test": "bin.js"},
+  "scripts": {"postinstall": "node postinstall.js"},
+  "license": "Apache-2.0"
+}

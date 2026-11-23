@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/VyomKulshrestha/blackbox-cyber/blob/main/schemas/stella-signature-v1.schema.json",
+  "title": "Stella signature envelope",
+  "description": "Ed25519 signature over a Stella package verdict: signature = Ed25519(b'stella-package-verdict-v1' + canonical(document)), where canonical is json.dumps(sort_keys=True, separators=(',', ':'), ensure_ascii=False, allow_nan=False) encoded as UTF-8.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "key_id", "public_key", "evidence_sha256", "signature"],
+  "properties": {
+    "schema": { "const": "stella-signature-v1" },
+    "key_id": { "type": "string", "pattern": "^[0-9a-f]{16}$", "description": "First 16 hex characters of SHA-256 of the raw public key." },
+    "public_key": { "type": "string", "pattern": "^[0-9a-f]{64}$", "description": "Raw Ed25519 public key, hex." },
+    "evidence_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$", "description": "SHA-256 of canonical(document), hex." },
+    "signature": { "type": "string", "pattern": "^[0-9a-f]{128}$" }
+  }
+}
