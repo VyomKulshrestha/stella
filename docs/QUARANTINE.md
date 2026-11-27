@@ -282,10 +282,32 @@ document, the signature and the gzipped ledger (base64, when it is at most 8 MB)
 `/jobs/{id}/verdict`. A signed `not_run` verdict is a verdict and is posted as one; `/jobs/{id}/fail`
 is for a crash before any verdict existed, and for jobs the worker rejects (bad ids, kinds, names,
 versions or digests). The worker refuses to start without Docker, so it never claims a job it cannot
-run sealed. `--once` handles at most one job; `--loop` keeps claiming, waiting `--poll-seconds` when
-there is nothing to do.
+run sealed, and a `--loop` worker checks Docker again before every claim: while the daemon is gone it
+claims nothing (waiting `--poll-seconds`, doubling up to ten minutes), so a host that lost Docker
+does not turn the queue into runs that failed for want of the sandbox. It also refuses to start when
+Darwin lists the keys it pins (`GET /v1/quarantine/keys`) and its own key is not among them: Darwin
+would refuse every verdict it signed. And it refuses to start when the sandbox image trusts another
+CA than its checkout's `sandbox/.ca/ca.pem` (the image is built with the CA of the checkout that
+built it; a fresh clone or another worktree makes its own): the gateway's certificate would not
+verify in the sandbox, every install would fail with `CERT_SIGNATURE_FAILURE`, and every release
+would come back `not_run`. `--once` handles at most one job; `--loop` keeps claiming, waiting
+`--poll-seconds` when there is nothing to do.
 
-A claimed job is `{"id", "ecosystem", "name", "version", "previousVersion"?, "artifacts"?, "kind"?}`.
+A verdict or a failure Darwin cannot take at that moment (no answer, 429, 5xx) is sent again three
+more times, 5, 10 and 20 seconds apart, well inside the 30 minutes Darwin leases a job for; any other
+answer (a refusal, 422, or 409 for a release already decided) is final. A verdict never delivered
+stays in its run directory, and the log says so; the lease lapses and Darwin offers the job again.
+Darwin unreachable never stops a `--loop` worker.
+
+A claim states the worker's detonation budget, `{"worker", "budgetSeconds"}`: the longest one detonation
+may take, its `--seconds` (1200 by default) and the 60 seconds the sandbox's deadline allows past them.
+Darwin leases the job for that budget, within its ceiling, and the overhead it has measured around
+detonations, so a worker still inside it never sees its job offered to another; the job names the
+budget it was leased for (`budgetSeconds`, with `leaseExpiresAt`), and a detonation keeps within it
+when it is less than the worker's own. A Darwin that refuses a stated budget (422, an older one) is
+claimed from without it.
+
+A claimed job is `{"id", "ecosystem", "name", "version", "previousVersion"?, "artifacts"?, "kind"?, "budgetSeconds"?, "leaseExpiresAt"?}`.
 `kind` is optional and `"package"` when absent; section 10 lists the kinds and what each ecosystem's
 names and versions look like.
 
@@ -550,8 +572,9 @@ verdict exactly as before, and Stella omits `kind` for packages.
 | `static[].check` | new checks: `model_instructions`, `hidden_characters`, `description_changed`, `activation_everywhere`, `entry_point_added`, `entry_point_changed`, `native_binary_added`, `extension_dependency_added`, `script_credential_read`, `script_network_tool`, `script_persistence`, `script_added`, `hooks_changed`, `mcp_server_added` |
 | `reasons[].rule` | new rule: `own_secret_sent` |
 
-The worker API's claim answer gains an optional `"kind"` in the job (default `"package"`). Nothing
-else in the API changes. What an MCP server advertised is in the ledger (`observed_effect`, source
+The worker API's claim answer gains an optional `"kind"` in the job (default `"package"`), and the
+claim states the worker's detonation budget (`budgetSeconds`, section 6), which the job names back as
+leased, with `leaseExpiresAt`. What an MCP server advertised is in the ledger (`observed_effect`, source
 `mcp_client`), not in the document.
 
 ## 11. What a verdict cannot see
