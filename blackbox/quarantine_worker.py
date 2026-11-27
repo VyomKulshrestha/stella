@@ -9,10 +9,15 @@ Darwin's worker API (bearer token, read from the environment, never argv):
   absent; "mcp_server", "ide_extension" or "agent_skill").
 - `POST /v1/quarantine/worker/jobs/{id}/verdict` {"document", "signature", "ledger"?} -> 201
 - `POST /v1/quarantine/worker/jobs/{id}/fail` {"reason"} -> 204
+- `GET /v1/quarantine/keys` -> {"keys": [{"keyId", "publicKey"}]}: the verdict keys Darwin pins.
 
 Packages only ever run inside the docker runtime: the worker refuses to claim anything when docker is
-not available, and every job goes through `blackbox.detonate.detonate`. A run that produced a signed
-verdict (including `not_run`) posts the verdict; a crash before any verdict existed posts `fail`.
+not available (checked before every claim, so a daemon that stops mid-loop never turns the queue into
+failed runs), and every job goes through `blackbox.detonate.detonate`. A run that produced a signed
+verdict (including `not_run`) posts the verdict; a crash before any verdict existed posts `fail`. It
+refuses to start when Darwin lists the keys it pins and this worker's key is not among them: every
+verdict it signed would be refused. A verdict that cannot be delivered (Darwin unreachable, or
+answering 429 or 5xx) is sent again a few times; Darwin unreachable never stops a `--loop` worker.
 """
 
 from __future__ import annotations
@@ -33,6 +38,11 @@ from typing import Any, Callable
 
 TOKEN_ENV = "DARWIN_QUARANTINE_TOKEN"
 MAX_LEDGER_UPLOAD = 8 * 1024 * 1024
+# How often a verdict is sent before the worker gives up on delivering it, and the first pause (doubling): about a
+# minute and a quarter in all, well inside the 30-minute lease Darwin gives a job, so a verdict Darwin could not take
+# for a moment still lands before the job is offered to another worker.
+DELIVERY_TRIES = 4
+DELIVERY_PAUSE = 5.0
 _JOB_ID = re.compile(r"[A-Za-z0-9._:-]{1,128}")
 _HEX64 = re.compile(r"[0-9a-fA-F]{64}")
 
@@ -62,6 +72,25 @@ class DarwinClient:
     token: str
     timeout: float = 60.0
 
+    def _get(self, path: str) -> tuple[int, bytes]:
+        req = urllib.request.Request(self.base_url + path, method="GET", headers={"User-Agent": "stella-quarantine-worker"})
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                return resp.status, resp.read(1024 * 1024)
+        except urllib.error.HTTPError as exc:
+            return exc.code, exc.read(64 * 1024)
+
+    def pinned_keys(self) -> set[str] | None:
+        """The public keys (hex) Darwin pins for verdicts, or None when it does not say (an older Darwin, no answer)."""
+        try:
+            status, body = self._get("/v1/quarantine/keys")
+            listed = json.loads(body).get("keys") if status == 200 else None
+        except (OSError, ValueError, AttributeError):
+            return None
+        if not isinstance(listed, list):
+            return None
+        return {str(item.get("publicKey", "")).lower() for item in listed if isinstance(item, dict)}
+
     def _post(self, path: str, body: dict[str, Any]) -> tuple[int, bytes]:
         data = json.dumps(body).encode("utf-8")
         req = urllib.request.Request(self.base_url + path, data=data, method="POST", headers={
@@ -87,17 +116,32 @@ class DarwinClient:
             raise WorkerError("claim answered without a job")
         return job
 
-    def post_verdict(self, job_id: str, document: dict, signature: dict, ledger_b64: str | None) -> int:
+    def _deliver(self, path: str, body: dict[str, Any], sleep: Callable[[float], None]) -> tuple[int, str]:
+        """POSTs, sent again while Darwin cannot take it (no answer, 429, 5xx): the last status (0: no answer) and why."""
+        pause = DELIVERY_PAUSE
+        for attempt in range(1, DELIVERY_TRIES + 1):
+            try:
+                status, _ = self._post(path, body)
+                why = f"HTTP {status}"
+            except OSError as exc:  # URLError, a refused connection, a timeout
+                status, why = 0, f"Darwin could not be reached ({type(exc).__name__}: {str(exc)[:200]})"
+            if status != 429 and status < 500 and status != 0:
+                return status, why
+            if attempt < DELIVERY_TRIES:
+                sleep(pause)
+                pause *= 2
+        return status, why
+
+    def post_verdict(self, job_id: str, document: dict, signature: dict, ledger_b64: str | None,
+                     sleep: Callable[[float], None] = time.sleep) -> tuple[int, str]:
         body: dict[str, Any] = {"document": document, "signature": signature}
         if ledger_b64 is not None:
             body["ledger"] = ledger_b64
-        status, _ = self._post(f"/v1/quarantine/worker/jobs/{urllib.parse.quote(job_id, safe='')}/verdict", body)
-        return status
+        return self._deliver(f"/v1/quarantine/worker/jobs/{urllib.parse.quote(job_id, safe='')}/verdict", body, sleep)
 
-    def post_fail(self, job_id: str, reason: str) -> int:
-        status, _ = self._post(f"/v1/quarantine/worker/jobs/{urllib.parse.quote(job_id, safe='')}/fail",
-                               {"reason": reason[:1000]})
-        return status
+    def post_fail(self, job_id: str, reason: str, sleep: Callable[[float], None] = time.sleep) -> tuple[int, str]:
+        return self._deliver(f"/v1/quarantine/worker/jobs/{urllib.parse.quote(job_id, safe='')}/fail",
+                             {"reason": reason[:1000]}, sleep)
 
 
 def job_problem(job: dict[str, Any]) -> str | None:
@@ -136,14 +180,15 @@ def ledger_upload(ledger_path: Path) -> str | None:
 
 
 def process_job(client: DarwinClient, job: dict[str, Any], key_path: Path, out_dir: Path, seconds: int,
-                detonate_fn: Callable[..., Any], log: Callable[[str], None]) -> str:
+                detonate_fn: Callable[..., Any], log: Callable[[str], None],
+                sleep: Callable[[float], None] = time.sleep) -> str:
     """Detonate one claimed job and answer Darwin. Returns what happened, for the log."""
     job_id = job.get("id")
     problem = job_problem(job)
     if problem is not None:
         if isinstance(job_id, str) and _JOB_ID.fullmatch(job_id):
-            client.post_fail(job_id, f"rejected by the worker: {problem}")
-            return f"job {job_id}: rejected ({problem})"
+            status, why = client.post_fail(job_id, f"rejected by the worker: {problem}", sleep)
+            return f"job {job_id}: rejected ({problem})" + ("" if status == 204 else f"; Darwin was not told ({why})")
         return f"a job was rejected and could not be answered: {problem}"
     artifacts = [{k: a[k] for k in ("filename", "sha256", "integrity") if isinstance(a.get(k), str)}
                  for a in job.get("artifacts") or []]
@@ -153,12 +198,13 @@ def process_job(client: DarwinClient, job: dict[str, Any], key_path: Path, out_d
                              seconds=seconds, keep_home=False, kind=job.get("kind", "package"))
     except Exception as exc:  # no verdict could be produced: tell Darwin, keep the lease honest
         reason = f"detonation failed before a verdict existed: {type(exc).__name__}: {str(exc)[:300]}"
-        client.post_fail(job_id, reason)
-        return f"job {job_id}: failed ({reason})"
+        status, why = client.post_fail(job_id, reason, sleep)
+        return f"job {job_id}: failed ({reason})" + ("" if status == 204 else f"; Darwin was not told ({why}), the lease will lapse")
     ledger_b64 = ledger_upload(result.run_dir / "ledger.jsonl")
-    status = client.post_verdict(job_id, result.document, result.signature, ledger_b64)
+    status, why = client.post_verdict(job_id, result.document, result.signature, ledger_b64, sleep)
     if status != 201:
-        return f"job {job_id}: verdict {result.document['verdict']} NOT accepted (HTTP {status}); the lease will lapse"
+        return (f"job {job_id}: verdict {result.document['verdict']} NOT accepted ({why}); the lease will lapse "
+                f"(the signed verdict stays in {result.run_dir})")
     if ledger_b64 is None:
         log(f"job {job_id}: ledger over 8 MB gzipped, sent without it (kept in {result.run_dir})")
     return f"job {job_id}: {result.document['verdict']} posted ({result.run_dir.name})"
@@ -171,11 +217,13 @@ def run_worker(darwin_url: str, key_path: Path, out_dir: Path, once: bool, worke
                log: Callable[[str], None] | None = None, sleep: Callable[[float], None] = time.sleep) -> int:
     """Claim and detonate until there is nothing to do (`once`: at most one job) or forever (loop)."""
     from blackbox import detonate as det
+    from blackbox import keys as keys_mod
     from blackbox.docker_runtime import docker_available
 
     log = log or (lambda msg: print(msg, flush=True))
     client = DarwinClient(check_url(darwin_url), read_token())
-    if not (docker_check or docker_available)():
+    docker_ok = docker_check or docker_available
+    if not docker_ok():
         raise WorkerError("docker is not available; the worker only runs packages inside the docker runtime")
     try:
         det.check_architecture(arch_check)
@@ -183,6 +231,13 @@ def run_worker(darwin_url: str, key_path: Path, out_dir: Path, once: bool, worke
         raise WorkerError(f"refusing to start: {exc}") from exc
     if not Path(key_path).exists():
         raise WorkerError(f"no signing key at {key_path}")
+    # Every verdict this worker signs is refused by a Darwin that does not pin its key: it would claim each job, run it
+    # and see its verdict refused, until the attempts Darwin allows ran out and the queue was not run. Checked once here.
+    public = keys_mod.load_private(Path(key_path)).public_key()
+    pinned = client.pinned_keys()
+    if pinned is not None and keys_mod.public_raw(public).hex() not in pinned:
+        raise WorkerError(f"refusing to start: Darwin does not pin this worker's verdict key (key id {keys_mod.key_id(public)}), "
+                          "so it would refuse every verdict; pin the key in Darwin's STELLA_VERDICT_KEYS first")
     worker = worker or f"stella-{socket.gethostname()[:40]}"
     detonate_fn = detonate_fn or det.detonate
     seconds = seconds or det.DEFAULT_SECONDS
@@ -190,6 +245,13 @@ def run_worker(darwin_url: str, key_path: Path, out_dir: Path, once: bool, worke
     done = 0
     backoff = poll_seconds
     while True:
+        # Docker gone since the last job (the daemon stopped, the socket lost): claim nothing until it is back, or every
+        # job claimed meanwhile would end as a run that failed for want of the sandbox.
+        if not once and not docker_ok():
+            log(f"docker is not available; claiming nothing, checking again in {backoff} s")
+            sleep(backoff)
+            backoff = min(backoff * 2, 600)
+            continue
         try:
             job = client.claim(worker)
         except (WorkerError, OSError) as exc:
@@ -206,7 +268,7 @@ def run_worker(darwin_url: str, key_path: Path, out_dir: Path, once: bool, worke
                 return done
             sleep(poll_seconds)
             continue
-        log(process_job(client, job, Path(key_path), Path(out_dir), seconds, detonate_fn, log))
+        log(process_job(client, job, Path(key_path), Path(out_dir), seconds, detonate_fn, log, sleep))
         done += 1
         if once or (max_jobs is not None and done >= max_jobs):
             return done

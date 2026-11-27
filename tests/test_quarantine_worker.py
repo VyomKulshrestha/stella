@@ -23,6 +23,16 @@ class Darwin(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     jobs: list[dict] = []
     posts: list[tuple[str, dict, str]] = []
+    # The answers to the next verdict uploads (201 once they run out), and the keys GET /v1/quarantine/keys lists
+    # (None: it answers 404, as a Darwin without the endpoint would).
+    verdict_answers: list[int] = []
+    pinned: list[str] | None = None
+
+    def do_GET(self):
+        if self.path == "/v1/quarantine/keys" and Darwin.pinned is not None:
+            return self._reply(200, json.dumps({"keys": [{"keyId": "k", "publicKey": key, "algorithm": "Ed25519"}
+                                                         for key in Darwin.pinned]}).encode())
+        return self._reply(404, b"{}")
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
@@ -34,7 +44,8 @@ class Darwin(BaseHTTPRequestHandler):
                 return self._reply(204, b"")
             return self._reply(200, json.dumps({"job": Darwin.jobs.pop(0)}).encode())
         if self.path.endswith("/verdict"):
-            return self._reply(201, b'{"ok":true}')
+            status = Darwin.verdict_answers.pop(0) if Darwin.verdict_answers else 201
+            return self._reply(status, b'{"ok":true}' if status == 201 else b'{"error":"unavailable"}')
         if self.path.endswith("/fail"):
             return self._reply(204, b"")
         return self._reply(404, b"{}")
@@ -51,7 +62,7 @@ class Darwin(BaseHTTPRequestHandler):
 
 @pytest.fixture
 def darwin():
-    Darwin.jobs, Darwin.posts = [], []
+    Darwin.jobs, Darwin.posts, Darwin.verdict_answers, Darwin.pinned = [], [], [], None
     server = ThreadingHTTPServer(("127.0.0.1", 0), Darwin)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     yield f"http://127.0.0.1:{server.server_address[1]}"
@@ -225,3 +236,80 @@ def test_the_kind_reaches_the_detonation(darwin, key, tmp_path, monkeypatch):
                max_jobs=2, log=lambda m: None, sleep=lambda s: None)
     assert [c["kind"] for c in calls] == ["ide_extension", "package"]  # absent kind means package
     assert calls[0]["ecosystem"] == "openvsx" and calls[0]["previous"] == "12.3.0"
+
+
+# What the worker does when Darwin or its own host fails it: Docker gone mid-loop, Darwin answering 5xx or not at all
+# when a verdict is ready, and a Darwin that does not pin the worker's key.
+
+def test_a_docker_daemon_that_stops_mid_loop_claims_nothing_until_it_is_back(darwin, key, tmp_path, monkeypatch):
+    monkeypatch.setenv(TOKEN_ENV, TOKEN)
+    Darwin.jobs = [dict(JOB), {**JOB, "id": "job-456"}]
+    up = iter([True, True, False, False, True])  # at start, before the first claim, then down twice, then back
+    sleeps, calls = [], []
+    done = run_worker(darwin, key, tmp_path / "out", once=False, poll_seconds=7, detonate_fn=fake_detonate(calls),
+                      docker_check=lambda: next(up, True), max_jobs=2, log=lambda m: None, sleep=sleeps.append)
+    assert done == 2 and [c["job_id"] for c in calls] == ["job-123", "job-456"]
+    assert sleeps == [7, 14]  # waited while docker was down, claiming nothing
+    claims = [path for path, _, _ in Darwin.posts if path.endswith("/claim")]
+    assert len(claims) == 2 and not any(path.endswith("/fail") for path, _, _ in Darwin.posts)
+
+
+def test_a_verdict_darwin_cannot_take_for_a_moment_is_sent_again(darwin, key, tmp_path, monkeypatch):
+    monkeypatch.setenv(TOKEN_ENV, TOKEN)
+    Darwin.jobs = [dict(JOB)]
+    Darwin.verdict_answers = [503, 429]
+    sleeps, lines = [], []
+    run_worker(darwin, key, tmp_path / "out", once=True, detonate_fn=fake_detonate([]), docker_check=lambda: True,
+               log=lines.append, sleep=sleeps.append)
+    verdicts = [path for path, _, _ in Darwin.posts if path.endswith("/verdict")]
+    assert len(verdicts) == 3 and sleeps == [5.0, 10.0]
+    assert lines[-1].startswith("job job-123: no_harm_observed posted")
+
+
+def test_a_verdict_never_delivered_is_said_and_kept_and_a_refusal_is_not_sent_again(darwin, key, tmp_path, monkeypatch):
+    monkeypatch.setenv(TOKEN_ENV, TOKEN)
+    Darwin.jobs = [dict(JOB), {**JOB, "id": "job-456"}]
+    Darwin.verdict_answers = [502, 502, 502, 502, 422]
+    lines = []
+    run_worker(darwin, key, tmp_path / "out", once=False, detonate_fn=fake_detonate([]), docker_check=lambda: True,
+               max_jobs=2, log=lines.append, sleep=lambda s: None)
+    verdicts = [path for path, _, _ in Darwin.posts if path.endswith("/verdict")]
+    assert len(verdicts) == 5  # four tries of the first, one of the refused second
+    assert "job job-123: verdict no_harm_observed NOT accepted (HTTP 502); the lease will lapse (the signed verdict stays in" in lines[0]
+    assert "job job-456: verdict no_harm_observed NOT accepted (HTTP 422)" in lines[1]
+
+
+def test_darwin_unreachable_when_a_verdict_is_ready_never_stops_a_looping_worker(key, tmp_path, monkeypatch):
+    monkeypatch.setenv(TOKEN_ENV, TOKEN)
+    import urllib.error
+
+    from blackbox import quarantine_worker as qw
+
+    answers = iter([(200, json.dumps({"job": dict(JOB)}).encode())])
+
+    def post(self, path, body):
+        if path.endswith("/claim"):
+            return next(answers, (204, b""))
+        raise urllib.error.URLError(ConnectionRefusedError(111, "Connection refused"))
+
+    monkeypatch.setattr(qw.DarwinClient, "_post", post)
+    monkeypatch.setattr(qw.DarwinClient, "pinned_keys", lambda self: None, raising=False)
+    lines, sleeps = [], []
+    done = run_worker("https://darwin.example.com", key, tmp_path / "out", once=False, detonate_fn=fake_detonate([]),
+                      docker_check=lambda: True, max_jobs=1, log=lines.append, sleep=sleeps.append)
+    assert done == 1 and sleeps == [5.0, 10.0, 20.0]
+    assert "NOT accepted (Darwin could not be reached (URLError: " in lines[0]
+
+
+def test_refuses_to_start_when_darwin_does_not_pin_its_key(darwin, key, tmp_path, monkeypatch):
+    monkeypatch.setenv(TOKEN_ENV, TOKEN)
+    Darwin.jobs = [dict(JOB)]
+    Darwin.pinned = ["ab" * 32]
+    with pytest.raises(WorkerError, match=r"refusing to start: Darwin does not pin this worker's verdict key \(key id [0-9a-f]{16}\)"):
+        run_worker(darwin, key, tmp_path / "out", once=True, detonate_fn=fake_detonate([]), docker_check=lambda: True,
+                   log=lambda m: None)
+    assert Darwin.posts == []  # nothing claimed
+    # Pinned: it starts.
+    Darwin.pinned = ["ab" * 32, keys.public_raw(keys.load_private(key).public_key()).hex()]
+    assert run_worker(darwin, key, tmp_path / "out", once=True, detonate_fn=fake_detonate([]), docker_check=lambda: True,
+                      log=lambda m: None) == 1
