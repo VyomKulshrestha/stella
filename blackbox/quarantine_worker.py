@@ -213,7 +213,7 @@ def process_job(client: DarwinClient, job: dict[str, Any], key_path: Path, out_d
 def run_worker(darwin_url: str, key_path: Path, out_dir: Path, once: bool, worker: str | None = None,
                poll_seconds: int = 30, seconds: int | None = None, detonate_fn: Callable[..., Any] | None = None,
                docker_check: Callable[[], bool] | None = None, max_jobs: int | None = None,
-               arch_check: Callable[[], str | None] | None = None,
+               arch_check: Callable[[], str | None] | None = None, ca_check: Callable[[], str | None] | None = None,
                log: Callable[[str], None] | None = None, sleep: Callable[[float], None] = time.sleep) -> int:
     """Claim and detonate until there is nothing to do (`once`: at most one job) or forever (loop)."""
     from blackbox import detonate as det
@@ -229,6 +229,11 @@ def run_worker(darwin_url: str, key_path: Path, out_dir: Path, once: bool, worke
         det.check_architecture(arch_check)
     except det.DetonationError as exc:
         raise WorkerError(f"refusing to start: {exc}") from exc
+    # A sandbox that does not trust this checkout's gateway fails every install: each job would come back not run.
+    if detonate_fn is None or ca_check is not None:
+        problem = (ca_check or det.sandbox_ca_problem)()
+        if problem is not None:
+            raise WorkerError(f"refusing to start: {problem}")
     if not Path(key_path).exists():
         raise WorkerError(f"no signing key at {key_path}")
     # Every verdict this worker signs is refused by a Darwin that does not pin its key: it would claim each job, run it

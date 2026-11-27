@@ -201,6 +201,35 @@ def check_architecture(arch_fn: Callable[[], str | None] | None = None) -> None:
             "a verdict states the platform it ran on, so nothing was run")
 
 
+SANDBOX_CA_IN_IMAGE = "/usr/local/share/ca-certificates/blackbox-sandbox-ca.crt"
+
+
+def sandbox_ca_problem() -> str | None:
+    """Why the sandbox image would not trust the gateway this checkout runs, or None.
+
+    The image is built with the CA of the checkout that built it (sandbox/Dockerfile copies sandbox/.ca/ca.pem into it);
+    the gateway's certificate is issued by this checkout's CA. A checkout that made its own CA (a fresh clone, another
+    worktree) next to an image built elsewhere gets a certificate the sandbox does not verify, every install fails, and
+    every release would come back not run. Unknown (no CA here yet, no image yet: the first detonation makes both from
+    the same CA) is no problem."""
+    from blackbox import docker_runtime as dr
+
+    local = dr.CA_DIR / "ca.pem"
+    if not local.exists():
+        return None
+    if dr._docker(["image", "inspect", "-f", "{{.Id}}", QUARANTINE_IMAGE], check=False, timeout=60).returncode != 0:
+        return None
+    proc = dr._docker(["run", "--rm", "--network", "none", "--entrypoint", "cat", QUARANTINE_IMAGE, SANDBOX_CA_IN_IMAGE],
+                      check=False, timeout=120)
+    if proc.returncode != 0:
+        return f"the sandbox image {QUARANTINE_IMAGE} holds no sandbox CA to compare with this checkout's"
+    if proc.stdout.strip() != local.read_text(encoding="ascii").strip():
+        return (f"the sandbox image {QUARANTINE_IMAGE} trusts another CA than this checkout's ({local}), so its gateway's "
+                f"certificates would not verify in the sandbox and every install would fail; run the worker from the "
+                f"checkout that built the image, or remove the image (docker rmi {QUARANTINE_IMAGE}) to build it from this one")
+    return None
+
+
 def node_majors(setup_stdout: str) -> dict[str, tuple[str, str | None]]:
     """{major: (node version, npm version)} from the setup phase's `node-major` lines."""
     out: dict[str, tuple[str, str | None]] = {}

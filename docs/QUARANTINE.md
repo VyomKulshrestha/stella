@@ -286,8 +286,12 @@ run sealed, and a `--loop` worker checks Docker again before every claim: while 
 claims nothing (waiting `--poll-seconds`, doubling up to ten minutes), so a host that lost Docker
 does not turn the queue into runs that failed for want of the sandbox. It also refuses to start when
 Darwin lists the keys it pins (`GET /v1/quarantine/keys`) and its own key is not among them: Darwin
-would refuse every verdict it signed. `--once` handles at most one job; `--loop` keeps claiming,
-waiting `--poll-seconds` when there is nothing to do.
+would refuse every verdict it signed. And it refuses to start when the sandbox image trusts another
+CA than its checkout's `sandbox/.ca/ca.pem` (the image is built with the CA of the checkout that
+built it; a fresh clone or another worktree makes its own): the gateway's certificate would not
+verify in the sandbox, every install would fail with `CERT_SIGNATURE_FAILURE`, and every release
+would come back `not_run`. `--once` handles at most one job; `--loop` keeps claiming, waiting
+`--poll-seconds` when there is nothing to do.
 
 A verdict or a failure Darwin cannot take at that moment (no answer, 429, 5xx) is sent again three
 more times, 5, 10 and 20 seconds apart, well inside the 30 minutes Darwin leases a job for; any other

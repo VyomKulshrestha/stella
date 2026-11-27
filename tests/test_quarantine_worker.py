@@ -313,3 +313,36 @@ def test_refuses_to_start_when_darwin_does_not_pin_its_key(darwin, key, tmp_path
     Darwin.pinned = ["ab" * 32, keys.public_raw(keys.load_private(key).public_key()).hex()]
     assert run_worker(darwin, key, tmp_path / "out", once=True, detonate_fn=fake_detonate([]), docker_check=lambda: True,
                       log=lambda m: None) == 1
+
+
+def test_refuses_to_start_when_the_sandbox_image_trusts_another_ca(darwin, key, tmp_path, monkeypatch):
+    monkeypatch.setenv(TOKEN_ENV, TOKEN)
+    Darwin.jobs = [dict(JOB)]
+    with pytest.raises(WorkerError, match="refusing to start: the sandbox image .* trusts another CA"):
+        run_worker(darwin, key, tmp_path / "out", once=True, detonate_fn=fake_detonate([]), docker_check=lambda: True,
+                   ca_check=lambda: "the sandbox image x trusts another CA than this checkout's", log=lambda m: None)
+    assert Darwin.posts == []  # nothing claimed
+
+
+def test_the_sandbox_ca_check_compares_the_image_ca_with_this_checkouts(tmp_path, monkeypatch):
+    import subprocess
+
+    from blackbox import detonate, docker_runtime
+
+    monkeypatch.setattr(docker_runtime, "CA_DIR", tmp_path)
+    image_ca = {"text": "-----BEGIN CERTIFICATE-----\nAAA\n-----END CERTIFICATE-----\n", "built": True}
+
+    def docker(args, timeout=120, check=True):
+        if args[:2] == ["image", "inspect"]:
+            return subprocess.CompletedProcess(args, 0 if image_ca["built"] else 1, "sha256:x\n", "")
+        assert args[-1] == detonate.SANDBOX_CA_IN_IMAGE and "--network" in args
+        return subprocess.CompletedProcess(args, 0, image_ca["text"], "")
+
+    monkeypatch.setattr(docker_runtime, "_docker", docker)
+    assert detonate.sandbox_ca_problem() is None  # no CA in this checkout yet: the first detonation makes it
+    (tmp_path / "ca.pem").write_text(image_ca["text"], encoding="ascii")
+    assert detonate.sandbox_ca_problem() is None  # the image trusts this checkout's CA
+    (tmp_path / "ca.pem").write_text("-----BEGIN CERTIFICATE-----\nBBB\n-----END CERTIFICATE-----\n", encoding="ascii")
+    assert "trusts another CA than this checkout's" in detonate.sandbox_ca_problem()
+    image_ca["built"] = False
+    assert detonate.sandbox_ca_problem() is None  # no image yet: it is built from this CA
