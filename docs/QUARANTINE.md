@@ -299,7 +299,15 @@ answer (a refusal, 422, or 409 for a release already decided) is final. A verdic
 stays in its run directory, and the log says so; the lease lapses and Darwin offers the job again.
 Darwin unreachable never stops a `--loop` worker.
 
-A claimed job is `{"id", "ecosystem", "name", "version", "previousVersion"?, "artifacts"?, "kind"?}`.
+A claim states the worker's detonation budget, `{"worker", "budgetSeconds"}`: the longest one detonation
+may take, its `--seconds` (1200 by default) and the 60 seconds the sandbox's deadline allows past them.
+Darwin leases the job for that budget, within its ceiling, and the overhead it has measured around
+detonations, so a worker still inside it never sees its job offered to another; the job names the
+budget it was leased for (`budgetSeconds`, with `leaseExpiresAt`), and a detonation keeps within it
+when it is less than the worker's own. A Darwin that refuses a stated budget (422, an older one) is
+claimed from without it.
+
+A claimed job is `{"id", "ecosystem", "name", "version", "previousVersion"?, "artifacts"?, "kind"?, "budgetSeconds"?, "leaseExpiresAt"?}`.
 `kind` is optional and `"package"` when absent; section 10 lists the kinds and what each ecosystem's
 names and versions look like.
 
@@ -564,8 +572,9 @@ verdict exactly as before, and Stella omits `kind` for packages.
 | `static[].check` | new checks: `model_instructions`, `hidden_characters`, `description_changed`, `activation_everywhere`, `entry_point_added`, `entry_point_changed`, `native_binary_added`, `extension_dependency_added`, `script_credential_read`, `script_network_tool`, `script_persistence`, `script_added`, `hooks_changed`, `mcp_server_added` |
 | `reasons[].rule` | new rule: `own_secret_sent` |
 
-The worker API's claim answer gains an optional `"kind"` in the job (default `"package"`). Nothing
-else in the API changes. What an MCP server advertised is in the ledger (`observed_effect`, source
+The worker API's claim answer gains an optional `"kind"` in the job (default `"package"`), and the
+claim states the worker's detonation budget (`budgetSeconds`, section 6), which the job names back as
+leased, with `leaseExpiresAt`. What an MCP server advertised is in the ledger (`observed_effect`, source
 `mcp_client`), not in the document.
 
 ## 11. What a verdict cannot see

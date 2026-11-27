@@ -76,6 +76,9 @@ STRACE_CALLS = "execve,execveat,open,openat,unlink,unlinkat,rename,renameat,rena
 DROP_PRIVILEGES = ["setpriv", "--reuid=1000", "--regid=1000", "--clear-groups", "--no-new-privs",
                    "--inh-caps=-all", "--bounding-set=-all", "--"]
 DEFAULT_SECONDS = 1200
+# How far past its budget a detonation may run (the sandbox's own deadline): the budget plus this is the longest one
+# detonation takes, which the quarantine worker states to Darwin as its budget when it claims a job.
+DEADLINE_GRACE_SECONDS = 60
 NPM_USERCONFIG = ".config/npm/npmrc"
 SITE_PACKAGES = f"project/.venv/lib/python{python_versions.DEFAULT_MINOR}/site-packages"
 PROBE_ENV = "STELLA_QUARANTINE_TEST"
@@ -1504,7 +1507,7 @@ def detonate(
     else:
         prepare_home(home, ecosystem, plants, kind)
         plan, mounts = _kind_setup(kind, ecosystem, name, version, static, run_dir, plants)
-        deadline = started + seconds + 60
+        deadline = started + seconds + DEADLINE_GRACE_SECONDS
         factory = sandbox_factory or DockerSandbox
         sandbox = factory(run_dir, home, deadline=deadline, test_registry=registry_dir, test_nonce=test_nonce,
                           mounts=mounts)

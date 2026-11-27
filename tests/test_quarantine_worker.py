@@ -27,6 +27,8 @@ class Darwin(BaseHTTPRequestHandler):
     # (None: it answers 404, as a Darwin without the endpoint would).
     verdict_answers: list[int] = []
     pinned: list[str] | None = None
+    # An older Darwin: a claim stating a budget is refused (422), as its strict schema refuses any field it does not know.
+    refuse_budget = False
 
     def do_GET(self):
         if self.path == "/v1/quarantine/keys" and Darwin.pinned is not None:
@@ -40,6 +42,8 @@ class Darwin(BaseHTTPRequestHandler):
         if self.headers.get("Authorization") != f"Bearer {TOKEN}":
             return self._reply(401, b'{"error":"unauthorized"}')
         if self.path == "/v1/quarantine/worker/claim":
+            if Darwin.refuse_budget and "budgetSeconds" in body:
+                return self._reply(422, b'{"title":"Validation failed"}')
             if not Darwin.jobs:
                 return self._reply(204, b"")
             return self._reply(200, json.dumps({"job": Darwin.jobs.pop(0)}).encode())
@@ -62,7 +66,7 @@ class Darwin(BaseHTTPRequestHandler):
 
 @pytest.fixture
 def darwin():
-    Darwin.jobs, Darwin.posts, Darwin.verdict_answers, Darwin.pinned = [], [], [], None
+    Darwin.jobs, Darwin.posts, Darwin.verdict_answers, Darwin.pinned, Darwin.refuse_budget = [], [], [], None, False
     server = ThreadingHTTPServer(("127.0.0.1", 0), Darwin)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     yield f"http://127.0.0.1:{server.server_address[1]}"
@@ -108,7 +112,8 @@ def test_claims_detonates_and_posts_the_verdict(darwin, key, tmp_path, monkeypat
     assert calls[0]["previous"] == "4.17.20" and calls[0]["job_id"] == "job-123" and calls[0]["keep_home"] is False
     assert calls[0]["job_artifacts"] == [{"filename": "lodash-4.17.21.tgz", "sha256": "a" * 64, "integrity": "sha512-x"}]
     claim, verdict_post = Darwin.posts
-    assert claim[0] == "/v1/quarantine/worker/claim" and claim[1] == {"worker": "w1"} and claim[2] == f"Bearer {TOKEN}"
+    # The budget it states: Stella's 1200 seconds and the 60 a detonation may run past them.
+    assert claim[0] == "/v1/quarantine/worker/claim" and claim[1] == {"worker": "w1", "budgetSeconds": 1260} and claim[2] == f"Bearer {TOKEN}"
     assert verdict_post[0] == "/v1/quarantine/worker/jobs/job-123/verdict"
     body = verdict_post[1]
     assert body["document"]["verdict"] == "no_harm_observed" and body["signature"]["schema"] == "stella-signature-v1"
@@ -346,3 +351,26 @@ def test_the_sandbox_ca_check_compares_the_image_ca_with_this_checkouts(tmp_path
     assert "trusts another CA than this checkout's" in detonate.sandbox_ca_problem()
     image_ca["built"] = False
     assert detonate.sandbox_ca_problem() is None  # no image yet: it is built from this CA
+
+
+def test_states_its_budget_and_keeps_the_detonation_within_the_lease(darwin, key, tmp_path, monkeypatch):
+    monkeypatch.setenv(TOKEN_ENV, TOKEN)
+    # Darwin leased the job for less than this worker's budget (its ceiling): the detonation keeps within it.
+    Darwin.jobs = [{**JOB, "budgetSeconds": 200}, {**JOB, "id": "job-456", "budgetSeconds": 5000}]
+    calls = []
+    run_worker(darwin, key, tmp_path / "out", once=False, worker="w1", seconds=300, detonate_fn=fake_detonate(calls),
+               docker_check=lambda: True, max_jobs=2, log=lambda m: None, sleep=lambda s: None)
+    assert [body for path, body, _ in Darwin.posts if path.endswith("/claim")] == [{"worker": "w1", "budgetSeconds": 360}] * 2
+    assert [c["seconds"] for c in calls] == [140, 300]
+
+
+def test_claims_from_an_older_darwin_without_a_stated_budget(darwin, key, tmp_path, monkeypatch):
+    monkeypatch.setenv(TOKEN_ENV, TOKEN)
+    Darwin.refuse_budget = True
+    Darwin.jobs = [dict(JOB), {**JOB, "id": "job-456"}]
+    calls = []
+    run_worker(darwin, key, tmp_path / "out", once=False, worker="w1", detonate_fn=fake_detonate(calls), docker_check=lambda: True,
+               max_jobs=2, log=lambda m: None, sleep=lambda s: None)
+    claims = [body for path, body, _ in Darwin.posts if path.endswith("/claim")]
+    assert claims == [{"worker": "w1", "budgetSeconds": 1260}, {"worker": "w1"}, {"worker": "w1"}]
+    assert len(calls) == 2

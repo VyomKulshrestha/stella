@@ -3,8 +3,11 @@
     DARWIN_QUARANTINE_TOKEN=... stella quarantine-worker --darwin-url https://... --key keys/q --once|--loop
 
 Darwin's worker API (bearer token, read from the environment, never argv):
-- `POST /v1/quarantine/worker/claim` {"worker"} -> 200 {"job": {...}} or 204 when there is nothing to do.
-  A claim is a lease; an unanswered one is offered again later. A job names `ecosystem`, `name`,
+- `POST /v1/quarantine/worker/claim` {"worker", "budgetSeconds"} -> 200 {"job": {...}} or 204 when there is nothing
+  to do. A claim is a lease, which Darwin takes for the detonation budget the worker states (the longest one detonation
+  may take) and the overhead it measures; an unanswered one is offered again once it lapses. The job names the budget it
+  was leased for (`budgetSeconds`), which the detonation then keeps within. A Darwin that does not take a stated budget
+  (HTTP 422) is claimed from without one. A job names `ecosystem`, `name`,
   `version`, optionally `previousVersion` and `artifacts`, and optionally `kind` ("package" when
   absent; "mcp_server", "ide_extension" or "agent_skill").
 - `POST /v1/quarantine/worker/jobs/{id}/verdict` {"document", "signature", "ledger"?} -> 201
@@ -102,8 +105,15 @@ class DarwinClient:
         except urllib.error.HTTPError as exc:
             return exc.code, exc.read(64 * 1024)
 
-    def claim(self, worker: str) -> dict[str, Any] | None:
-        status, body = self._post("/v1/quarantine/worker/claim", {"worker": worker})
+    # A Darwin that refused a stated budget once (an older one): claimed from without it after that.
+    states_budget: bool = True
+
+    def claim(self, worker: str, budget_seconds: int | None = None) -> dict[str, Any] | None:
+        stated = budget_seconds is not None and self.states_budget
+        status, body = self._post("/v1/quarantine/worker/claim", {"worker": worker, **({"budgetSeconds": budget_seconds} if stated else {})})
+        if status == 422 and stated:
+            self.states_budget = False
+            status, body = self._post("/v1/quarantine/worker/claim", {"worker": worker})
         if status == 204:
             return None
         if status != 200:
@@ -192,6 +202,12 @@ def process_job(client: DarwinClient, job: dict[str, Any], key_path: Path, out_d
         return f"a job was rejected and could not be answered: {problem}"
     artifacts = [{k: a[k] for k in ("filename", "sha256", "integrity") if isinstance(a.get(k), str)}
                  for a in job.get("artifacts") or []]
+    # The budget Darwin leased the job for, when it is less than this worker's: the detonation keeps within the lease.
+    from blackbox.detonate import DEADLINE_GRACE_SECONDS
+
+    leased = job.get("budgetSeconds")
+    if isinstance(leased, int) and not isinstance(leased, bool) and leased - DEADLINE_GRACE_SECONDS < seconds:
+        seconds = max(1, leased - DEADLINE_GRACE_SECONDS)
     try:
         result = detonate_fn(job["ecosystem"], job["name"], job["version"], key_path, out_dir,
                              previous=job.get("previousVersion") or None, job_id=job_id, job_artifacts=artifacts,
@@ -258,7 +274,7 @@ def run_worker(darwin_url: str, key_path: Path, out_dir: Path, once: bool, worke
             backoff = min(backoff * 2, 600)
             continue
         try:
-            job = client.claim(worker)
+            job = client.claim(worker, seconds + det.DEADLINE_GRACE_SECONDS)
         except (WorkerError, OSError) as exc:
             if once:
                 raise WorkerError(str(exc)) from exc
