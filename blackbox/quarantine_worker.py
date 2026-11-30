@@ -69,6 +69,20 @@ def check_url(url: str) -> str:
     return url.rstrip("/")
 
 
+def _http_why(status: int, body: bytes) -> str:
+    """`HTTP <status>`, plus the server's detail when the body states one (RFC 7807 JSON or short text)."""
+    detail = ""
+    if body:
+        try:
+            parsed = json.loads(body)
+            if isinstance(parsed, dict):
+                detail = str(parsed.get("detail") or parsed.get("message") or parsed.get("title") or "")
+        except ValueError:
+            detail = body.decode("utf-8", errors="replace")
+    detail = " ".join(detail.split())[:300]
+    return f"HTTP {status}: {detail}" if detail else f"HTTP {status}"
+
+
 @dataclass
 class DarwinClient:
     base_url: str
@@ -117,7 +131,7 @@ class DarwinClient:
         if status == 204:
             return None
         if status != 200:
-            raise WorkerError(f"claim failed: HTTP {status}")
+            raise WorkerError(f"claim failed: {_http_why(status, body)}")
         try:
             job = json.loads(body).get("job")
         except (ValueError, AttributeError) as exc:
@@ -131,8 +145,8 @@ class DarwinClient:
         pause = DELIVERY_PAUSE
         for attempt in range(1, DELIVERY_TRIES + 1):
             try:
-                status, _ = self._post(path, body)
-                why = f"HTTP {status}"
+                status, resp = self._post(path, body)
+                why = f"HTTP {status}" if 200 <= status < 300 else _http_why(status, resp)
             except OSError as exc:  # URLError, a refused connection, a timeout
                 status, why = 0, f"Darwin could not be reached ({type(exc).__name__}: {str(exc)[:200]})"
             if status != 429 and status < 500 and status != 0:

@@ -48,8 +48,9 @@ class Darwin(BaseHTTPRequestHandler):
                 return self._reply(204, b"")
             return self._reply(200, json.dumps({"job": Darwin.jobs.pop(0)}).encode())
         if self.path.endswith("/verdict"):
-            status = Darwin.verdict_answers.pop(0) if Darwin.verdict_answers else 201
-            return self._reply(status, b'{"ok":true}' if status == 201 else b'{"error":"unavailable"}')
+            answer = Darwin.verdict_answers.pop(0) if Darwin.verdict_answers else 201
+            status, payload = answer if isinstance(answer, tuple) else (answer, b'{"ok":true}' if answer == 201 else b'{"error":"unavailable"}')
+            return self._reply(status, payload)
         if self.path.endswith("/fail"):
             return self._reply(204, b"")
         return self._reply(404, b"{}")
@@ -417,3 +418,13 @@ def test_claims_from_an_older_darwin_without_a_stated_budget(darwin, key, tmp_pa
     claims = [body for path, body, _ in Darwin.posts if path.endswith("/claim")]
     assert claims == [{"worker": "w1", "budgetSeconds": 1260}, {"worker": "w1"}, {"worker": "w1"}]
     assert len(calls) == 2
+
+
+def test_logs_darwins_refusal_detail_on_422(darwin, key, tmp_path, monkeypatch):
+    monkeypatch.setenv(TOKEN_ENV, TOKEN)
+    Darwin.jobs = [dict(JOB)]
+    Darwin.verdict_answers = [(422, b'{"title":"Validation failed","detail":"foo.whl is not one of the registry\'s files"}')]
+    logs = []
+    run_worker(darwin, key, tmp_path / "out", once=True, detonate_fn=fake_detonate([]), docker_check=lambda: True,
+               log=logs.append, sleep=lambda s: None)
+    assert any("HTTP 422: foo.whl is not one of the registry's files" in line for line in logs)
