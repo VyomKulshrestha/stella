@@ -92,6 +92,16 @@ def _docker(args: list[str], timeout: int = 120, check: bool = True) -> subproce
     return proc
 
 
+SANDBOX_CA_IN_IMAGE = "/usr/local/share/ca-certificates/blackbox-sandbox-ca.crt"  # where sandbox/Dockerfile puts ca.pem
+
+
+def image_ca(image: str) -> str | None:
+    """The sandbox CA an image trusts (stripped PEM), or None when the image is missing or holds none."""
+    proc = _docker(["run", "--rm", "--network", "none", "--entrypoint", "cat", image, SANDBOX_CA_IN_IMAGE],
+                   check=False, timeout=120)
+    return proc.stdout.strip() if proc.returncode == 0 else None
+
+
 def _scrub_text(text: str, secrets: dict[str, str]) -> str:
     for value, placeholder in secrets.items():
         if value:
@@ -270,9 +280,16 @@ class DockerRuntime:
             return
         if image not in IMAGE_DOCKERFILES:
             raise DockerError(f"no Dockerfile known for image {image!r}")
+        ca_cert, _ = self._ensure_ca()
         if image != BASE_IMAGE:
             self._ensure_image(BASE_IMAGE)  # the derived image is FROM the base
-        ca_cert, _ = self._ensure_ca()
+            # The derived image inherits the base's trust store, so a base built by another checkout (another CA) would
+            # carry that CA into this build: the gateway's certificates would not verify in the sandbox. Rebuild it first.
+            if not self.rebuild and image_ca(BASE_IMAGE) != ca_cert.read_text(encoding="ascii").strip():
+                self._build(BASE_IMAGE, ca_cert)
+        self._build(image, ca_cert)
+
+    def _build(self, image: str, ca_cert: Path) -> None:
         with tempfile.TemporaryDirectory() as ctx:
             shutil.copy(REPO_ROOT / "sandbox" / IMAGE_DOCKERFILES[image], Path(ctx) / "Dockerfile")
             shutil.copy(ca_cert, Path(ctx) / "ca.pem")
