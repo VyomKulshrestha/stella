@@ -268,3 +268,32 @@ def test_https_with_a_sandbox_leaf(tmp_path, upstream):
     finally:
         gw.stop()
     assert gw.records[0]["sni"] == "pypi.org" and gw.records[0]["scheme"] == "https"
+
+
+def test_stop_drains_recording_of_completed_responses(tmp_path, upstream):
+    """A refusal is recorded before the answer goes out, and stop() waits for in-flight requests to finish recording."""
+    gw = _gateway(tmp_path, upstream)
+    orig_record = gw.record
+    entered = threading.Event()
+    release = threading.Event()
+
+    def slow_record(event):
+        if event.get("decision") == "forward":
+            entered.set()
+            release.wait(2.0)
+        orig_record(event)
+
+    gw.record = slow_record  # type: ignore[method-assign]
+    try:
+        # Refusal: already in gw.records before the client receives the 403.
+        s1, _, _ = _request(gw.http_port, "PUT", "/lodash", body=b"{}")
+        assert s1 == 403
+        assert len(gw.records) == 1 and gw.records[0]["decision"] == "refuse"
+        # Forwarded read: records after the last byte, so stop() must drain it.
+        s2, _, _ = _request(gw.http_port, "GET", "/lodash")
+        assert s2 == 200
+        assert entered.wait(2.0)
+        threading.Timer(0.1, release.set).start()
+    finally:
+        gw.stop()
+    assert [r["decision"] for r in gw.records] == ["refuse", "forward"]

@@ -85,7 +85,7 @@ Tick items here as they land. Each milestone ends with a commit and push.
 - [x] Install what a skill's scripts import but do not declare, resolved only through a table kept in the repository or an exact PyPI name PyPI confirms; `conditions.addedDependencies` (Anthropic's pdf skill: pillow, pdf2image, pdfplumber, pypdf installed, its scripts now get past their imports)
 - [ ] Run an agent with a skill, behind a flag: needs the agent runtime's model egress joined to the detonation network, and costs model calls per release
 - [x] Read `requires-python` and carry more CPython versions: 3.10, 3.11, 3.13 and 3.14 beside 3.12 in the image (v3); the newest minor a release's requires-python admits makes its venv (the newest with a wheel of the release, when it ships some), 3.12 otherwise (said in the limitations; installed with `--ignore-requires-python` when no minor is admitted); skills follow their pyproject.toml and PEP 723 metadata; `conditions.runtime.python` (live: sphinx 9.2.0 on 3.14, tensorflow-io-gcs-filesystem 0.31.0 on 3.11)
-- [ ] Run against Darwin Cloud's real worker API (tested here against a stand-in server only)
+- [x] Run against Darwin Cloud's real worker API (staging `https://api.staging.dovellabs.si`: claims, detonations and signed verdicts accepted 201)
 
 ## Later
 - Private sealed runs as a self-serve job queue (today: Lab cohorts, run by the publisher)

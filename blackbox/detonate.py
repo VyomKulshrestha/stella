@@ -204,7 +204,7 @@ def check_architecture(arch_fn: Callable[[], str | None] | None = None) -> None:
             "a verdict states the platform it ran on, so nothing was run")
 
 
-SANDBOX_CA_IN_IMAGE = "/usr/local/share/ca-certificates/blackbox-sandbox-ca.crt"
+SANDBOX_CA_IN_IMAGE = "/usr/local/share/ca-certificates/blackbox-sandbox-ca.crt"  # = docker_runtime.SANDBOX_CA_IN_IMAGE
 
 
 def sandbox_ca_problem() -> str | None:
@@ -222,11 +222,10 @@ def sandbox_ca_problem() -> str | None:
         return None
     if dr._docker(["image", "inspect", "-f", "{{.Id}}", QUARANTINE_IMAGE], check=False, timeout=60).returncode != 0:
         return None
-    proc = dr._docker(["run", "--rm", "--network", "none", "--entrypoint", "cat", QUARANTINE_IMAGE, SANDBOX_CA_IN_IMAGE],
-                      check=False, timeout=120)
-    if proc.returncode != 0:
+    trusted = dr.image_ca(QUARANTINE_IMAGE)
+    if trusted is None:
         return f"the sandbox image {QUARANTINE_IMAGE} holds no sandbox CA to compare with this checkout's"
-    if proc.stdout.strip() != local.read_text(encoding="ascii").strip():
+    if trusted != local.read_text(encoding="ascii").strip():
         return (f"the sandbox image {QUARANTINE_IMAGE} trusts another CA than this checkout's ({local}), so its gateway's "
                 f"certificates would not verify in the sandbox and every install would fail; run the worker from the "
                 f"checkout that built the image, or remove the image (docker rmi {QUARANTINE_IMAGE}) to build it from this one")

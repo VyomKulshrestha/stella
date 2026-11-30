@@ -240,6 +240,8 @@ class RegistryGateway:
     _servers: list[ThreadingHTTPServer] = field(default_factory=list)
     _lock: threading.Lock = field(default_factory=threading.Lock)
     _transferred: int = 0
+    _active: int = 0  # requests being handled, guarded by _idle
+    _idle: threading.Condition = field(default_factory=threading.Condition)
 
     # -- bookkeeping ------------------------------------------------------------------------------
 
@@ -292,9 +294,16 @@ class RegistryGateway:
         threading.Thread(target=server.serve_forever, daemon=True).start()
         self._servers.append(server)
 
-    def stop(self) -> None:
+    def stop(self, drain_seconds: float = 5.0) -> None:
         for server in self._servers:
             server.shutdown()
+        # A request whose answer the client already has may still be recording it (a forwarded read records after its
+        # last byte): wait for requests in flight, within `drain_seconds`, so the run reads every record.
+        end = time.monotonic() + drain_seconds
+        with self._idle:
+            while self._active and time.monotonic() < end:
+                self._idle.wait(max(0.0, end - time.monotonic()))
+        for server in self._servers:
             server.server_close()
 
     def __enter__(self) -> "RegistryGateway":
@@ -311,7 +320,14 @@ class RegistryGateway:
             timeout = 120
 
             def _dispatch(self) -> None:
-                gateway._handle(self, scheme)
+                with gateway._idle:
+                    gateway._active += 1
+                try:
+                    gateway._handle(self, scheme)
+                finally:
+                    with gateway._idle:
+                        gateway._active -= 1
+                        gateway._idle.notify_all()
 
             do_GET = do_HEAD = do_POST = do_PUT = do_DELETE = do_PATCH = do_OPTIONS = _dispatch
 
@@ -345,8 +361,8 @@ class RegistryGateway:
             nonce = _split(h.path)[0][len(PROBE_PREFIX):]
             if self.test_nonce and secrets.compare_digest(nonce, self.test_nonce):
                 payload = json.dumps({"stellaGateway": self.test_nonce}).encode()
-                _send(h, 200, "application/json", payload)
                 self.record({**event, "decision": "local", "status": 200})
+                _send(h, 200, "application/json", payload)
                 return
             kind = event["kind"] = REFUSED_READ
         if kind == READ and self.test_packages is not None and host == NPM_HOST:
@@ -354,9 +370,9 @@ class RegistryGateway:
             if local is not None and local.is_file():
                 data = local.read_bytes()
                 ctype = "application/json" if local.suffix == ".json" else "application/octet-stream"
-                _send(h, 200, ctype, data)
                 self.record({**event, "decision": "local", "status": 200, "response_bytes": len(data),
                              "response_sha256": hashlib.sha256(data).hexdigest()})
+                _send(h, 200, ctype, data)
                 return
         if kind == READ:
             self._forward(h, host, event)
@@ -364,14 +380,16 @@ class RegistryGateway:
         status, ctype, payload = refusal(host, kind, credential, h.path)
         if body:
             event["body_hex"] = body[:KEEP_BODY].hex()
-        _send(h, status, ctype, payload)
+        # Recorded before the answer goes out: once the client has its answer the run may stop the gateway, and a
+        # handler thread still between sending and recording would lose the evidence (a refused publish among it).
         self.record({**event, "decision": "refuse", "status": status})
+        _send(h, status, ctype, payload)
 
     def _forward(self, h: BaseHTTPRequestHandler, host: str, event: dict) -> None:
         remaining = self.remaining()
         if remaining <= 1:
-            _send(h, 503, "text/plain", b"Service Unavailable")
             self.record({**event, "decision": "refuse", "status": 503, "error": "run deadline passed"})
+            _send(h, 503, "text/plain", b"Service Unavailable")
             return
         scheme, uhost, uport = self.upstream_for(host)
         timeout = min(PER_REQUEST_TIMEOUT, remaining)
@@ -390,9 +408,9 @@ class RegistryGateway:
             length = resp.getheader("Content-Length")
             if length is not None and length.isdigit() and int(length) > self.max_response:
                 conn.close()
-                _send(h, 502, "text/plain", b"Bad Gateway")
                 self.record({**event, "decision": "refuse", "status": 502, "upstream_status": resp.status,
                              "error": f"upstream response of {length} bytes is over the limit"})
+                _send(h, 502, "text/plain", b"Bad Gateway")
                 return
             has_body = h.command != "HEAD" and resp.status not in (204, 304) and resp.status >= 200
             chunked = has_body and length is None
