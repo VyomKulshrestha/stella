@@ -125,6 +125,65 @@ def test_marketplace_hash_and_platform_choice():
     assert es.check("vscode", "pub.ext", "2.0.0", None, src).missing_release
 
 
+def test_a_platform_build_is_named_as_darwin_names_it():
+    # Darwin refused (422) the verdicts of anthropic.claude-code 2.1.333 and meta.pyrefly 1.5.1 on 3 December 2026:
+    # "anthropic.claude-code-2.1.333.vsix is not one of the registry's files". Darwin and Open VSX name a platform build
+    # `id-version@platform.vsix`.
+    assert es.vsix_filename("pub", "ext", "1.0.0", None) == "pub.ext-1.0.0.vsix"
+    assert es.vsix_filename("pub", "ext", "1.0.0", "universal") == "pub.ext-1.0.0.vsix"
+    assert es.vsix_filename("anthropic", "claude-code", "2.1.333", "linux-x64") == "anthropic.claude-code-2.1.333@linux-x64.vsix"
+    linux = vsix({"package.json": json.dumps({"name": "ext", "main": "./a.js"}), "a.js": "1"})
+    mac = vsix({"package.json": "{}", "x.node": b"\xcf\xfa\xed\xfe"})
+    v_linux, u_linux = _mk_version("1.0.0", linux, platform="linux-x64")
+    v_mac, u_mac = _mk_version("1.0.0", mac, platform="darwin-arm64")
+    result = es.check("vscode", "pub.ext", "1.0.0", None, Marketplace([v_mac, v_linux], {u_linux: linux, u_mac: mac}))
+    assert result.artifacts[0]["filename"] == "pub.ext-1.0.0@linux-x64.vsix" and result.artifacts[0]["url"] == u_linux
+
+
+class OpenVsx:
+    """A stand-in for Open VSX's API: `docs` by address, `blobs` by download address."""
+
+    def __init__(self, docs, blobs):
+        self.docs, self.blobs, self.asked = docs, blobs, []
+
+    def json(self, url):
+        self.asked.append(url)
+        if url in self.docs:
+            return self.docs[url]
+        raise StaticError("HTTP 404")
+
+    def bytes(self, url, limit=package_static.MAX_ARTIFACT):
+        if url in self.blobs:
+            return self.blobs[url]
+        raise StaticError("HTTP 404")
+
+
+def _openvsx_doc(platform, data):
+    import hashlib
+
+    base = f"https://open-vsx.org/api/meta/pyrefly/{platform}/1.5.1/file/meta.pyrefly-1.5.1@{platform}"
+    return ({"targetPlatform": platform, "files": {"download": base + ".vsix", "sha256": base + ".sha256"}},
+            {base + ".vsix": data, base + ".sha256": hashlib.sha256(data).hexdigest().encode()})
+
+
+def test_open_vsx_runs_only_a_build_the_sandbox_runs_and_names_its_platform():
+    # Open VSX answers the version's address of an extension with only platform builds with one of them: meta.pyrefly
+    # 1.5.1's was alpine-arm64, which Stella ran on linux-x64 and named meta.pyrefly-1.5.1.vsix.
+    arm = vsix({"package.json": "{}", "pyrefly": b"\x7fELF-arm64"})
+    linux = vsix({"package.json": json.dumps({"name": "pyrefly", "main": "./a.js"}), "a.js": "1"})
+    arm_doc, arm_blobs = _openvsx_doc("alpine-arm64", arm)
+    linux_doc, linux_blobs = _openvsx_doc("linux-x64", linux)
+    api = "https://open-vsx.org/api/meta/pyrefly"
+    src = OpenVsx({f"{api}/1.5.1": arm_doc, f"{api}/linux-x64/1.5.1": linux_doc}, {**arm_blobs, **linux_blobs})
+    result = es.check("openvsx", "meta.pyrefly", "1.5.1", None, src)
+    assert result.found and not result.mismatch
+    assert result.artifacts[0]["filename"] == "meta.pyrefly-1.5.1@linux-x64.vsix"
+    assert result.artifacts[0]["url"] == linux_doc["files"]["download"]
+    # No linux-x64 build: the release is not in the gallery for the sandbox, and nothing of another platform is run.
+    only_arm = es.check("openvsx", "meta.pyrefly", "1.5.1", None, OpenVsx({f"{api}/1.5.1": arm_doc}, arm_blobs))
+    assert not only_arm.found and only_arm.missing_release and only_arm.artifacts == []
+
+
 def test_downloads_only_from_the_galleries():
     src = es.source()
     assert src.allowed("https://open-vsx.org/api/a/b/1.0.0")
