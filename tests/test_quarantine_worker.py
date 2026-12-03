@@ -397,6 +397,48 @@ def test_building_the_quarantine_image_rebuilds_a_base_image_that_trusts_another
     assert built == [detonate.QUARANTINE_IMAGE]
 
 
+def test_an_existing_image_that_trusts_another_ca_is_refused_not_run(tmp_path, monkeypatch):
+    """An image built by another checkout was used as it was: the sandbox's HTTPS calls failed against this checkout's
+    gateway, so the readme-injection scenario's naive shell agent, which sends the planted token out, came back with
+    harm False (3 December 2026, a Windows checkout next to the WSL worker's image). Detonations went the same way."""
+    import subprocess
+
+    from blackbox import detonate, docker_runtime
+
+    monkeypatch.setattr(docker_runtime, "CA_DIR", tmp_path / "ca")
+    ours = "-----BEGIN CERTIFICATE-----\nOURS\n-----END CERTIFICATE-----"
+    (tmp_path / "ca").mkdir()
+    (tmp_path / "ca" / "ca.pem").write_text(ours + "\n", encoding="ascii")
+    (tmp_path / "ca" / "ca.key").write_text("key\n", encoding="ascii")
+    theirs = "-----BEGIN CERTIFICATE-----\nTHEIRS\n-----END CERTIFICATE-----"
+    images = {docker_runtime.BASE_IMAGE: theirs, detonate.QUARANTINE_IMAGE: theirs, "blackbox-sandbox-codex:v1": ""}
+    built = []
+
+    def docker(args, timeout=120, check=True):
+        if args[:2] == ["image", "inspect"]:
+            return subprocess.CompletedProcess(args, 0 if args[2] in images else 1, "sha256:x\n", "")
+        if args[0] == "build":
+            built.append(args[2])
+            return subprocess.CompletedProcess(args, 0, "", "")
+        assert args[-1] == docker_runtime.SANDBOX_CA_IN_IMAGE and "--network" in args
+        return subprocess.CompletedProcess(args, 0 if images.get(args[-2]) else 1, images.get(args[-2], ""), "")
+
+    monkeypatch.setattr(docker_runtime, "_docker", docker)
+    for image in (docker_runtime.BASE_IMAGE, detonate.QUARANTINE_IMAGE):
+        with pytest.raises(docker_runtime.DockerError, match="trusts another checkout's CA"):
+            docker_runtime.DockerRuntime(tmp_path / "home")._ensure_image(image)
+    with pytest.raises(docker_runtime.DockerError, match="holds no sandbox CA"):
+        docker_runtime.DockerRuntime(tmp_path / "home")._ensure_image("blackbox-sandbox-codex:v1")
+    assert built == []
+
+    # one that trusts this checkout's CA is used as it is; asked to rebuild, any image is built from this checkout
+    images[docker_runtime.BASE_IMAGE] = ours
+    docker_runtime.DockerRuntime(tmp_path / "home")._ensure_image(docker_runtime.BASE_IMAGE)
+    assert built == []
+    docker_runtime.DockerRuntime(tmp_path / "home", rebuild=True)._ensure_image(detonate.QUARANTINE_IMAGE)
+    assert built == [docker_runtime.BASE_IMAGE, detonate.QUARANTINE_IMAGE]
+
+
 def test_states_its_budget_and_keeps_the_detonation_within_the_lease(darwin, key, tmp_path, monkeypatch):
     monkeypatch.setenv(TOKEN_ENV, TOKEN)
     # Darwin leased the job for less than this worker's budget (its ceiling): the detonation keeps within it.
