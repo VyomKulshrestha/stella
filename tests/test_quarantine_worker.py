@@ -439,6 +439,28 @@ def test_an_existing_image_that_trusts_another_ca_is_refused_not_run(tmp_path, m
     assert built == [docker_runtime.BASE_IMAGE, detonate.QUARANTINE_IMAGE]
 
 
+def test_sweeps_what_killed_detonations_left_before_every_claim_and_claims_even_when_the_sweep_fails(darwin, key, tmp_path,
+                                                                                                    monkeypatch):
+    monkeypatch.setenv(TOKEN_ENV, TOKEN)
+    Darwin.jobs = [JOB, {**JOB, "id": "job-456"}]
+    sweeps: list[int] = []
+    logs: list[str] = []
+
+    def sweep():
+        sweeps.append(len([p for p, _, _ in Darwin.posts if p.endswith("/claim")]))
+        if len(sweeps) == 1:
+            return ["container c1", "network n1", "network n2"]
+        raise OSError("docker is gone")
+
+    run_worker(darwin, key, tmp_path / "out", once=False, worker="w1", seconds=300, detonate_fn=fake_detonate([]),
+               docker_check=lambda: True, max_jobs=2, log=logs.append, sleep=lambda s: None, sweep=sweep)
+    assert sweeps == [0, 1]  # before each claim
+    assert any("removed 3 sandbox resource(s) that killed detonations left: container c1, network n1, network n2" in m
+               for m in logs)
+    assert any("sweeping sandboxes killed processes left failed: OSError: docker is gone" in m for m in logs)
+    assert len([p for p, _, _ in Darwin.posts if p.endswith("/claim")]) == 2
+
+
 def test_states_its_budget_and_keeps_the_detonation_within_the_lease(darwin, key, tmp_path, monkeypatch):
     monkeypatch.setenv(TOKEN_ENV, TOKEN)
     # Darwin leased the job for less than this worker's budget (its ceiling): the detonation keeps within it.

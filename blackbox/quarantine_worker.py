@@ -282,12 +282,13 @@ def run_worker(darwin_url: str, key_path: Path, out_dir: Path, once: bool, worke
                docker_check: Callable[[], bool] | None = None, max_jobs: int | None = None,
                arch_check: Callable[[], str | None] | None = None, ca_check: Callable[[], str | None] | None = None,
                log: Callable[[str], None] | None = None, sleep: Callable[[float], None] = time.sleep,
-               test_packages: Path | None = None) -> int:
+               test_packages: Path | None = None, sweep: Callable[[], list[str]] | None = None) -> int:
     """Claim and detonate until there is nothing to do (`once`: at most one job) or forever (loop). `test_packages`:
-    test mode (the module docstring)."""
+    test mode (the module docstring). `sweep`: what removes the sandboxes killed processes left (default: the docker
+    runtime's sweep_orphans when detonating for real), before every claim."""
     from blackbox import detonate as det
     from blackbox import keys as keys_mod
-    from blackbox.docker_runtime import docker_available
+    from blackbox.docker_runtime import docker_available, sweep_orphans
 
     log = log or (lambda msg: print(msg, flush=True))
     base_url = check_url(darwin_url)
@@ -320,6 +321,9 @@ def run_worker(darwin_url: str, key_path: Path, out_dir: Path, once: bool, worke
         raise WorkerError(f"refusing to start: Darwin does not pin this worker's verdict key (key id {keys_mod.key_id(public)}), "
                           "so it would refuse every verdict; pin the key in Darwin's STELLA_VERDICT_KEYS first")
     worker = worker or f"stella-{socket.gethostname()[:40]}"
+    # A detonation killed before its cleanup ran left its containers and networks; enough of them use up Docker's address
+    # pools and every job after fails. Swept before each claim (this worker's own are cleaned up as each job ends).
+    sweep = sweep or (sweep_orphans if detonate_fn is None else (lambda: []))
     detonate_fn = detonate_fn or det.detonate
     seconds = seconds or det.DEFAULT_SECONDS
     Path(out_dir).mkdir(parents=True, exist_ok=True)
@@ -333,6 +337,14 @@ def run_worker(darwin_url: str, key_path: Path, out_dir: Path, once: bool, worke
             sleep(backoff)
             backoff = min(backoff * 2, 600)
             continue
+        try:
+            removed = sweep()
+        except Exception as exc:  # a sweep that fails leaves what it found; the claim goes on
+            removed = []
+            log(f"sweeping sandboxes killed processes left failed: {type(exc).__name__}: {str(exc)[:200]}")
+        if removed:
+            log(f"removed {len(removed)} sandbox resource(s) that killed detonations left: {', '.join(removed[:6])}"
+                + (" ..." if len(removed) > 6 else ""))
         try:
             job = client.claim(worker, seconds + det.DEADLINE_GRACE_SECONDS)
         except (WorkerError, OSError) as exc:

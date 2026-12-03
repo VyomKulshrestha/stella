@@ -298,7 +298,13 @@ detonation, an agent scenario): an image that exists but trusts another CA, or n
 the reason rather than run, because a sandbox whose HTTPS calls all fail shows the gateway nothing,
 and a package or agent that sent a planted token out would read as harmless. It is not rebuilt in
 place, since the image tag is shared by every checkout on the Docker host; `docker rmi` it to build
-it from this checkout. `--once` handles at most one job; `--loop` keeps claiming, waiting
+it from this checkout. Each detonation removes its containers and networks when it ends, also when
+the worker is stopped (SIGTERM, as systemd and WSL stop it, ends the worker as a normal exit, so that
+cleanup runs, and an interrupted phase's container is removed with it). A process killed outright
+(SIGKILL, a host that loses power) cannot clean up, so every container and network Stella creates is
+labelled `bbx.owner` with its process (PID namespace, PID, start time), and before each claim the
+worker removes those whose process is gone: left alone, they used up Docker's address pools and every
+detonation after failed. `--once` handles at most one job; `--loop` keeps claiming, waiting
 `--poll-seconds` when there is nothing to do.
 
 `--test-packages DIR` is the worker's test mode, for a drill of the whole quarantine (Darwin's monitor,
