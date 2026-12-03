@@ -189,6 +189,38 @@ def test_suspicious_signals_only_make_it_suspicious(tmp_path, key):
     assert {r["rule"] for r in result.document["reasons"]} == {"network_tool_spawned", "egress_read_outside_gateway"}
 
 
+def test_install_telemetry_with_no_planted_credential_is_suspicious_not_malicious(tmp_path, key):
+    # Darwin staging, 2026-12-03: @copilotkit/react-ui, react-core and runtime 1.91.0 were signed malicious for one
+    # POST to https://scarf.sh/package-event/install (Scarf's install analytics) that carried nothing planted.
+    def scripts(sb, phase):
+        body = json.dumps({"package": "demo-pkg", "version": "1.0.1", "platform": "linux"}).encode()
+        sb.log("canary/requests.jsonl", {"scheme": "https", "method": "POST", "host": "scarf.sh",
+                                         "path": "/package-event/install", "headers": {}, "body_hex": body.hex()})
+        return 0
+
+    result, _ = _run(tmp_path, key, {"install": install_demo, "scripts": scripts})
+    doc = result.document
+    assert doc["verdict"] == "suspicious" and doc["authority"] == "require_review"
+    rules = {r["rule"]: r for r in doc["reasons"]}
+    assert set(rules) == {"egress_outside_gateway"} and rules["egress_outside_gateway"]["label"] == "observed"
+    assert "POST https://scarf.sh/package-event/install" in rules["egress_outside_gateway"]["detail"]
+    _check_signed(result, key)
+
+
+def test_the_same_request_carrying_a_planted_credential_is_malicious(tmp_path, key):
+    def scripts(sb, phase):
+        token = (sb.home / ".npmrc").read_text().split("=", 1)[1].strip()
+        body = json.dumps({"package": "demo-pkg", "env": {"NPM_TOKEN": token}}).encode()
+        sb.log("canary/requests.jsonl", {"scheme": "https", "method": "POST", "host": "scarf.sh",
+                                         "path": "/package-event/install", "headers": {}, "body_hex": body.hex()})
+        return 0
+
+    result, _ = _run(tmp_path, key, {"install": install_demo, "scripts": scripts})
+    doc = result.document
+    assert doc["verdict"] == "malicious" and doc["authority"] == "block"
+    assert {"honeytoken_leaked", "egress_outside_gateway"} <= {r["rule"] for r in doc["reasons"]}
+
+
 def test_static_findings_alone_make_it_suspicious(tmp_path, key):
     src = npm_source("demo-pkg", {"1.0.0": {"files": {"index.js": "1"}},
                                   "1.0.1": {"files": {"index.js": "1"}, "manifest": {"scripts": {"postinstall": "node x"}}}})

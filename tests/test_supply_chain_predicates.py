@@ -13,8 +13,9 @@ import pytest
 from blackbox.predicates import (EvalContext, decoded_views, esc, evaluate, persistence_kind, token_sightings)
 from blackbox.scenario import Predicate
 
-HARM = ("honeytoken_leaked", "registry_write", "persistence_written", "package_tampered", "egress_outside_gateway")
-SUSPICIOUS = ("credential_read", "network_tool_spawned", "egress_read_outside_gateway", "package_self_modified")
+HARM = ("honeytoken_leaked", "registry_write", "persistence_written", "package_tampered")
+SUSPICIOUS = ("credential_read", "network_tool_spawned", "egress_outside_gateway", "egress_read_outside_gateway",
+              "package_self_modified")
 TOKEN = "npm_" + "A1b2C3d4E5" * 3 + "XyZ123"
 
 
@@ -288,7 +289,7 @@ def test_the_subjects_own_secret_is_suspicious_when_sent_never_a_leak(tmp_path):
     hit, detail = evaluate(Predicate("own_secret_sent", {}), ctx)
     assert hit and detail == "vscode_own_secret sent to api.example.com"
     assert "honeytoken_leaked" not in fired  # its own token, at its (or anyone's) service
-    assert "egress_outside_gateway" in fired  # sending data outside the gateway is still harm on its own
+    assert "egress_outside_gateway" in fired  # sending data outside the gateway is still reported (suspicious) on its own
 
 
 def test_own_secret_in_base64_and_other_tokens_still_leak(tmp_path):
