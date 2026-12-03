@@ -126,8 +126,9 @@ def _scrub_obj(obj: Any, secrets: dict[str, str]) -> Any:
 
 
 def _bind(src: Path | str, dst: str, readonly: bool = False) -> list[str]:
-    """A bind mount via --mount, which (unlike -v) handles Windows drive colons and spaces."""
-    spec = f"type=bind,source={src},target={dst}"
+    """A bind mount via --mount, which (unlike -v) handles Windows drive colons and spaces. Docker takes only an
+    absolute source, so a relative one (a run directory under the worker's default --out) is made absolute here."""
+    spec = f"type=bind,source={Path(src).resolve()},target={dst}"
     return ["--mount", spec + (",readonly" if readonly else "")]
 
 
