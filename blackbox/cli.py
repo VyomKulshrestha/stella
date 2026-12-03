@@ -592,7 +592,8 @@ def cmd_quarantine_worker(args) -> int:
 
     try:
         run_worker(args.darwin_url, Path(args.key), Path(args.out), once=args.once, worker=args.worker,
-                   poll_seconds=args.poll_seconds, seconds=args.seconds)
+                   poll_seconds=args.poll_seconds, seconds=args.seconds,
+                   test_packages=Path(args.test_packages) if args.test_packages else None)
     except WorkerError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
@@ -880,6 +881,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--worker", help="worker name sent with each claim (default: stella-<hostname>)")
     p.add_argument("--poll-seconds", type=int, default=30, help="wait between claims when there is nothing to do")
     p.add_argument("--seconds", type=int, help="time budget per detonation (default 1200)")
+    p.add_argument("--test-packages", help="test mode, for a drill against a Darwin on this machine: run only the test "
+                                           "subjects in this directory, served from the local test registry "
+                                           "(e.g. tests/fixtures/quarantine)")
     p.set_defaults(func=cmd_quarantine_worker)
 
     p = sub.add_parser("verify-seal", help="recompute a commitment after the reveal")
