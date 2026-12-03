@@ -470,3 +470,62 @@ def test_logs_darwins_refusal_detail_on_422(darwin, key, tmp_path, monkeypatch):
     run_worker(darwin, key, tmp_path / "out", once=True, detonate_fn=fake_detonate([]), docker_check=lambda: True,
                log=logs.append, sleep=lambda s: None)
     assert any("HTTP 422: foo.whl is not one of the registry's files" in line for line in logs)
+
+
+# Test mode: a drill of the whole quarantine, a local Darwin holding the test subjects (never published) that the local
+# test registry serves, and this worker claiming them over HTTP and detonating them as `stella detonate --test-packages`.
+
+FIXTURES = Path(__file__).parent / "fixtures" / "quarantine"
+WORM_JOB = {"id": "job-worm", "ecosystem": "npm", "name": "@stella-quarantine-test/worm", "version": "1.0.0",
+            "previousVersion": "0.9.0", "artifacts": []}
+
+
+def test_test_mode_detonates_a_test_subject_from_the_test_registry(darwin, key, tmp_path, monkeypatch):
+    monkeypatch.setenv(TOKEN_ENV, TOKEN)
+    Darwin.jobs = [dict(WORM_JOB)]
+    calls = []
+    done = run_worker(darwin, key, tmp_path / "out", once=True, detonate_fn=fake_detonate(calls), docker_check=lambda: True,
+                      log=lambda m: None, test_packages=FIXTURES)
+    assert done == 1
+    assert calls[0]["name"] == "@stella-quarantine-test/worm" and calls[0]["test_packages"] == FIXTURES
+    assert Darwin.posts[-1][0] == "/v1/quarantine/worker/jobs/job-worm/verdict"
+
+
+def test_test_mode_fails_a_job_that_is_no_test_subject_and_never_runs_it(darwin, key, tmp_path, monkeypatch):
+    monkeypatch.setenv(TOKEN_ENV, TOKEN)
+    # A public package, and a version of the test package the test registry does not hold.
+    Darwin.jobs = [dict(JOB), {**WORM_JOB, "id": "job-worm-2", "version": "9.9.9"}]
+    calls = []
+    run_worker(darwin, key, tmp_path / "out", once=False, detonate_fn=fake_detonate(calls), docker_check=lambda: True,
+               max_jobs=2, log=lambda m: None, sleep=lambda s: None, test_packages=FIXTURES)
+    assert calls == []
+    fails = [(path, body["reason"]) for path, body, _ in Darwin.posts if path.endswith("/fail")]
+    assert [path for path, _ in fails] == ["/v1/quarantine/worker/jobs/job-123/fail", "/v1/quarantine/worker/jobs/job-worm-2/fail"]
+    assert all("is not a test subject" in reason for _, reason in fails)
+
+
+def test_test_mode_needs_a_darwin_on_this_machine(key, tmp_path, monkeypatch):
+    monkeypatch.setenv(TOKEN_ENV, TOKEN)
+    with pytest.raises(WorkerError, match="loopback"):
+        run_worker("https://darwin.example.com", key, tmp_path / "out", once=True, detonate_fn=fake_detonate([]),
+                   docker_check=lambda: True, log=lambda m: None, test_packages=FIXTURES)
+
+
+def test_outside_test_mode_the_detonation_gets_no_test_registry(darwin, key, tmp_path, monkeypatch):
+    monkeypatch.setenv(TOKEN_ENV, TOKEN)
+    Darwin.jobs = [dict(JOB)]
+    calls = []
+    run_worker(darwin, key, tmp_path / "out", once=True, detonate_fn=fake_detonate(calls), docker_check=lambda: True,
+               log=lambda m: None)
+    assert "test_packages" not in calls[0]
+
+
+def test_the_cli_passes_the_test_packages_to_the_worker(monkeypatch, tmp_path):
+    from blackbox import cli
+    from blackbox import quarantine_worker
+
+    seen = {}
+    monkeypatch.setattr(quarantine_worker, "run_worker", lambda *a, **k: seen.update(k) or 0)
+    code = cli.main(["quarantine-worker", "--darwin-url", "http://127.0.0.1:3951", "--key", str(tmp_path / "k"), "--once",
+                     "--test-packages", str(FIXTURES)])
+    assert code == 0 and seen["test_packages"] == FIXTURES

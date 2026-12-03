@@ -21,6 +21,12 @@ verdict (including `not_run`) posts the verdict; a crash before any verdict exis
 refuses to start when Darwin lists the keys it pins and this worker's key is not among them: every
 verdict it signed would be refused. A verdict that cannot be delivered (Darwin unreachable, or
 answering 429 or 5xx) is sent again a few times; Darwin unreachable never stops a `--loop` worker.
+
+Test mode (`--test-packages DIR`, for a drill of the whole quarantine): each job is detonated as `stella detonate
+--test-packages DIR` detonates it, served from the local test registry, and only a job naming a release DIR holds (a
+test subject: never published) is run; any other is failed, never run in test mode. It needs a Darwin on this machine
+(a loopback URL): only a Darwin reading the same test registry can hold its releases, and a test-mode verdict never goes
+to a Darwin that holds public releases.
 """
 
 from __future__ import annotations
@@ -168,6 +174,34 @@ class DarwinClient:
                              {"reason": reason[:1000]}, sleep)
 
 
+def test_subject_problem(test_packages: Path, job: dict[str, Any]) -> str | None:
+    """Test mode: why a job is not a release the test registry in `test_packages` serves, or None.
+
+    npm: `npm/<dir>/<version>/package.json` names it at that version; Open VSX: `openvsx/<publisher.name>/<version>/`;
+    git: `git/<host>/<owner>/<repo>/<commit>/` (the subject's `#path` is a directory inside it)."""
+    root = Path(test_packages)
+    ecosystem, name, version = job.get("ecosystem"), str(job.get("name")), str(job.get("version"))
+    served = False
+    if ecosystem == "npm":
+        for manifest in sorted((root / "npm").glob("*/*/package.json")):
+            try:
+                declared = json.loads(manifest.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if isinstance(declared, dict) and declared.get("name") == name and declared.get("version") == version:
+                served = True
+                break
+    elif ecosystem == "openvsx":
+        served = (root / "openvsx" / name / version).is_dir()
+    elif ecosystem == "git":
+        parts = name.split("#", 1)[0].split("/")
+        served = len(parts) == 3 and all(part not in ("", ".", "..") for part in parts) and (root / "git" / Path(*parts) / version).is_dir()
+    if served:
+        return None
+    return (f"test mode: {str(ecosystem)[:20]} {name[:200]}@{version[:100]} is not a test subject this worker serves "
+            "(only the releases in its --test-packages directory are run in test mode)")
+
+
 def job_problem(job: dict[str, Any]) -> str | None:
     """Why a claimed job cannot be detonated as given, or None."""
     from blackbox.detonate import validate
@@ -205,10 +239,12 @@ def ledger_upload(ledger_path: Path) -> str | None:
 
 def process_job(client: DarwinClient, job: dict[str, Any], key_path: Path, out_dir: Path, seconds: int,
                 detonate_fn: Callable[..., Any], log: Callable[[str], None],
-                sleep: Callable[[float], None] = time.sleep) -> str:
-    """Detonate one claimed job and answer Darwin. Returns what happened, for the log."""
+                sleep: Callable[[float], None] = time.sleep, test_packages: Path | None = None) -> str:
+    """Detonate one claimed job and answer Darwin. Returns what happened, for the log. `test_packages`: test mode."""
     job_id = job.get("id")
     problem = job_problem(job)
+    if problem is None and test_packages is not None:
+        problem = test_subject_problem(test_packages, job)
     if problem is not None:
         if isinstance(job_id, str) and _JOB_ID.fullmatch(job_id):
             status, why = client.post_fail(job_id, f"rejected by the worker: {problem}", sleep)
@@ -225,7 +261,8 @@ def process_job(client: DarwinClient, job: dict[str, Any], key_path: Path, out_d
     try:
         result = detonate_fn(job["ecosystem"], job["name"], job["version"], key_path, out_dir,
                              previous=job.get("previousVersion") or None, job_id=job_id, job_artifacts=artifacts,
-                             seconds=seconds, keep_home=False, kind=job.get("kind", "package"))
+                             seconds=seconds, keep_home=False, kind=job.get("kind", "package"),
+                             **({} if test_packages is None else {"test_packages": Path(test_packages)}))
     except Exception as exc:  # no verdict could be produced: tell Darwin, keep the lease honest
         reason = f"detonation failed before a verdict existed: {type(exc).__name__}: {str(exc)[:300]}"
         status, why = client.post_fail(job_id, reason, sleep)
@@ -244,14 +281,23 @@ def run_worker(darwin_url: str, key_path: Path, out_dir: Path, once: bool, worke
                poll_seconds: int = 30, seconds: int | None = None, detonate_fn: Callable[..., Any] | None = None,
                docker_check: Callable[[], bool] | None = None, max_jobs: int | None = None,
                arch_check: Callable[[], str | None] | None = None, ca_check: Callable[[], str | None] | None = None,
-               log: Callable[[str], None] | None = None, sleep: Callable[[float], None] = time.sleep) -> int:
-    """Claim and detonate until there is nothing to do (`once`: at most one job) or forever (loop)."""
+               log: Callable[[str], None] | None = None, sleep: Callable[[float], None] = time.sleep,
+               test_packages: Path | None = None) -> int:
+    """Claim and detonate until there is nothing to do (`once`: at most one job) or forever (loop). `test_packages`:
+    test mode (the module docstring)."""
     from blackbox import detonate as det
     from blackbox import keys as keys_mod
     from blackbox.docker_runtime import docker_available
 
     log = log or (lambda msg: print(msg, flush=True))
-    client = DarwinClient(check_url(darwin_url), read_token())
+    base_url = check_url(darwin_url)
+    if test_packages is not None:
+        if urllib.parse.urlsplit(base_url).hostname not in ("localhost", "127.0.0.1", "::1"):
+            raise WorkerError("test mode needs a Darwin on this machine (a loopback URL): its releases are served by the "
+                              "local test registry, which no other Darwin reads")
+        if not Path(test_packages).is_dir():
+            raise WorkerError(f"test mode: no test packages directory at {test_packages}")
+    client = DarwinClient(base_url, read_token())
     docker_ok = docker_check or docker_available
     if not docker_ok():
         raise WorkerError("docker is not available; the worker only runs packages inside the docker runtime")
@@ -303,7 +349,7 @@ def run_worker(darwin_url: str, key_path: Path, out_dir: Path, once: bool, worke
                 return done
             sleep(poll_seconds)
             continue
-        log(process_job(client, job, Path(key_path), Path(out_dir), seconds, detonate_fn, log, sleep))
+        log(process_job(client, job, Path(key_path), Path(out_dir), seconds, detonate_fn, log, sleep, test_packages))
         done += 1
         if once or (max_jobs is not None and done >= max_jobs):
             return done

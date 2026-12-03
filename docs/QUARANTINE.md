@@ -31,6 +31,9 @@ stella detonate --ecosystem npm --package @stella-quarantine-test/worm --version
 
 # Darwin's worker loop; the token is read from the environment, never from argv
 DARWIN_QUARANTINE_TOKEN=... stella quarantine-worker --darwin-url https://<darwin> --key keys/q --loop
+
+# a drill of the whole quarantine: the worker claims the test subjects from a Darwin on this machine
+DARWIN_QUARANTINE_TOKEN=... stella quarantine-worker --darwin-url http://127.0.0.1:<port> --key keys/dev-quarantine   --once --test-packages tests/fixtures/quarantine
 ```
 
 Detonation needs Docker on Linux (tested on Docker 29 under WSL 2). The first run builds
@@ -297,6 +300,16 @@ and a package or agent that sent a planted token out would read as harmless. It 
 place, since the image tag is shared by every checkout on the Docker host; `docker rmi` it to build
 it from this checkout. `--once` handles at most one job; `--loop` keeps claiming, waiting
 `--poll-seconds` when there is nothing to do.
+
+`--test-packages DIR` is the worker's test mode, for a drill of the whole quarantine (Darwin's monitor,
+its verdict checks and what a malicious verdict does) on one machine. Each job is detonated as
+`stella detonate --test-packages DIR` detonates it: the subject is served from the local test registry,
+never fetched from a public one, and the verdict's conditions say test mode. Only a job naming a release
+DIR holds is run (an npm package at that version, an extension's or a skill's directory); any other is
+failed with that reason, never run in test mode. It needs a Darwin on this machine (a loopback
+`--darwin-url`): the test subjects are published nowhere, so only a Darwin whose registry reads are
+served by the same test registry can hold them, and a test-mode verdict never goes to a Darwin that
+holds public releases. Sign a drill's verdicts with a development key, never the publisher's.
 
 A verdict or a failure Darwin cannot take at that moment (no answer, 429, 5xx) is sent again three
 more times, 5, 10 and 20 seconds apart, well inside the 30 minutes Darwin leases a job for; any other
