@@ -290,6 +290,12 @@ class DetonationError(RuntimeError):
     pass
 
 
+class SandboxUnavailable(DetonationError):
+    """The sandbox failed before any of the release's code ran (Docker refused a container or a mount, the project's
+    setup failed, the host is the wrong architecture): nothing was observed, so no verdict is signed. The worker tells
+    Darwin it could not run the job (its /fail), and Darwin offers it again, to this worker or another."""
+
+
 def validate(ecosystem: str, name: str, version: str, previous: str | None, kind: str = "package") -> None:
     if kind not in KINDS:
         raise ValueError(f"unsupported kind {esc(kind)} ({', '.join(KINDS)})")
@@ -1510,6 +1516,9 @@ def detonate(
         factory = sandbox_factory or DockerSandbox
         sandbox = factory(run_dir, home, deadline=deadline, test_registry=registry_dir, test_nonce=test_nonce,
                           mounts=mounts)
+        # Whether any of the release's phases ran: a sandbox failure before one did observed nothing (SandboxUnavailable).
+        package_ran = False
+        unavailable: Exception | None = None
         try:
             sandbox.start()
             image_id = sandbox.image_id()
@@ -1569,6 +1578,7 @@ def detonate(
                     mode = "initialize" if phase.name == "mcp-initialize" else "list"
                     phase.driver = mcp_driver_argv(mode, phase.name, timeout - 10)
                 result = sandbox.run_phase(phase, env, timeout, run_dir / "phases")
+                package_ran = True
                 phases_run.append(result)
                 snap, truncated = snapshot(home)
                 if truncated:
@@ -1598,10 +1608,16 @@ def detonate(
                     notes.append(f"phase {phase.name} was stopped at its time limit")
             notes.extend(getattr(sandbox, "notes", []))
         except Exception as exc:  # docker or sandbox failure: what was observed so far still counts
-            incomplete = f"the sandbox failed: {type(exc).__name__}: {str(exc)[:300]}"
-            notes.append(incomplete)
+            if not package_ran:
+                unavailable = exc
+            else:
+                incomplete = f"the sandbox failed: {type(exc).__name__}: {str(exc)[:300]}"
+                notes.append(incomplete)
         finally:
             sandbox.stop()
+        if unavailable is not None:
+            raise SandboxUnavailable(f"the sandbox failed before the release ran, so nothing was observed: "
+                                     f"{type(unavailable).__name__}: {str(unavailable)[:300]}") from unavailable
 
     gateway = _jsonl(run_dir / "gateway" / "requests.jsonl")
     canary = _jsonl(run_dir / "canary" / "requests.jsonl")

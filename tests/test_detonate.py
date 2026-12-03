@@ -234,13 +234,25 @@ def test_a_missing_release_is_not_run(tmp_path, key):
     assert result.document["verdict"] == "not_run"
 
 
-def test_a_sandbox_failure_is_not_run(tmp_path, key):
+def test_a_sandbox_that_fails_before_the_release_runs_signs_no_verdict(tmp_path, key):
+    # Docker refusing the sandbox (as a relative bind-mount source did on staging) observed nothing of the release:
+    # no verdict is signed, so the worker reports the job failed and Darwin offers it again.
     def factory(run_dir, home, **kwargs):
         return FakeSandbox(run_dir, home, fail_start=True)
 
-    result, _ = _run(tmp_path, key, {}, factory=factory)
+    with pytest.raises(det.SandboxUnavailable, match="before the release ran.*RuntimeError: docker exploded"):
+        _run(tmp_path, key, {}, factory=factory)
+    assert not list((tmp_path / "out").glob("*/verdict.json"))
+
+
+def test_a_sandbox_that_fails_after_the_release_ran_keeps_what_it_observed(tmp_path, key):
+    def explode(sb, phase):
+        raise RuntimeError("docker exploded mid-run")
+
+    result, sandbox = _run(tmp_path, key, {"load": explode})
     assert result.document["verdict"] == "not_run"
-    assert "the sandbox failed: RuntimeError: docker exploded" in result.document["reasons"][-1]["detail"]
+    assert "the sandbox failed: RuntimeError: docker exploded mid-run" in result.document["reasons"][-1]["detail"]
+    assert "install" in [p.name for p in sandbox.ran]
 
 
 @pytest.mark.parametrize("ecosystem,name,ok", [
@@ -380,14 +392,11 @@ def test_a_sandbox_on_another_architecture_runs_nothing_and_says_so(tmp_path, ke
         sandboxes.append(sb)
         return sb
 
-    result, _ = _run(tmp_path, key, {}, factory=factory)
-    doc = result.document
-    assert doc["verdict"] == "not_run"
-    assert "the sandbox runs on aarch64, not x86_64; nothing was run" in doc["reasons"][-1]["detail"]
-    assert doc["conditions"]["runtime"] == {"arch": "aarch64"}
+    # Nothing of the release ran, so no verdict is signed: the worker reports the job failed, naming the platform.
+    with pytest.raises(det.SandboxUnavailable, match="the sandbox runs on aarch64, not x86_64; nothing was run"):
+        _run(tmp_path, key, {}, factory=factory)
     assert [p.name for p in sandboxes[0].ran] == ["setup"]
-    text = json.dumps(doc["limitations"])
-    assert "linux/aarch64" in text and "linux/x86_64" not in text
+    assert sandboxes[0].stopped
 
 
 def test_the_reported_architecture_is_in_the_conditions(tmp_path, key):

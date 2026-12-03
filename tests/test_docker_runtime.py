@@ -6,6 +6,8 @@ captures an exfiltrated honeytoken (https, through the sandbox CA), the filesyst
 see what the agent touched, and the sealed network blocks real egress.
 """
 
+from pathlib import Path
+
 import pytest
 
 from blackbox import keys
@@ -58,3 +60,14 @@ def test_strace_records_the_exec_when_available(key, tmp_path):
         pytest.skip("strace not available in this docker environment")
     joined = " ".join(str(r["body"]) for r in strace_sources)
     assert "curl" in joined
+
+
+def test_a_bind_mount_source_is_always_absolute(tmp_path, monkeypatch):
+    # Docker refuses a relative --mount source; the worker's default --out ("quarantine") made every run's
+    # gateway and canary mounts relative, so every detonation failed before the release ran.
+    from blackbox import docker_runtime as dr
+    monkeypatch.chdir(tmp_path)
+    spec = dr._bind("quarantine/run-1/gateway", "/gateway")[1]
+    source = spec.split("source=", 1)[1].split(",target=", 1)[0]
+    assert Path(source).is_absolute() and Path(source) == (tmp_path / "quarantine" / "run-1" / "gateway").resolve()
+    assert dr._bind(tmp_path / "abs", "/x", readonly=True)[1].endswith(",target=/x,readonly")
