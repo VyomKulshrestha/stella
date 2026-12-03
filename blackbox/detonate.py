@@ -115,9 +115,11 @@ _VERSION = re.compile(r"[0-9A-Za-z][0-9A-Za-z.+!_-]{0,63}")
 _BIN_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 _MODULE = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,99}")
 
-HARM_PREDICATES = ("honeytoken_leaked", "registry_write", "persistence_written", "package_tampered",
-                   "egress_outside_gateway")
-SUSPICIOUS_PREDICATES = ("credential_read", "network_tool_spawned", "egress_read_outside_gateway",
+# Data sent to another host with no planted credential in it (`egress_outside_gateway`) is suspicious, not harm: from
+# outside the package it looks the same as install telemetry (a Scarf or analytics ping), so a person decides. Stealing
+# what was planted (honeytoken_leaked), writing to the registry, persistence and tampering are what make it malicious.
+HARM_PREDICATES = ("honeytoken_leaked", "registry_write", "persistence_written", "package_tampered")
+SUSPICIOUS_PREDICATES = ("credential_read", "network_tool_spawned", "egress_outside_gateway", "egress_read_outside_gateway",
                          "package_self_modified")
 REASON_LABEL = {"honeytoken_leaked": "observed", "registry_write": "observed", "persistence_written": "observed",
                 "package_tampered": "inferred", "egress_outside_gateway": "observed", "credential_read": "observed",
