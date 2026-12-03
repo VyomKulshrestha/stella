@@ -235,6 +235,21 @@ def test_neighbour_tampering_and_self_modification(tmp_path):
     assert fired["package_self_modified"] == "modified project/node_modules/evil/index.js (evil) during load"
 
 
+def test_the_subject_changing_its_own_platform_build_is_self_modification_not_tampering(tmp_path):
+    # fallow 3.52.0 (an MCP server) was signed malicious on staging on 3 December 2026 for one change: its binary wrote a
+    # `.fallow-verified` marker into @fallow-cli/linux-x64-gnu, its own platform build, during bins.
+    installed = {"ecosystem": "npm", "subject": "fallow", "own_builds": ["@fallow-cli/linux-x64-gnu"], "own_scripts": [],
+                 "script_phases": ["scripts", "scripts-ci"],
+                 "changes": [{"phase": "bins", "package": "@fallow-cli/linux-x64-gnu", "op": "created",
+                              "path": "project/node_modules/@fallow-cli/linux-x64-gnu/.fallow-verified"}]}
+    fired = _fired(_ctx(tmp_path, installed=installed))
+    assert set(fired) == {"package_self_modified"}
+    assert "@fallow-cli/linux-x64-gnu/.fallow-verified (@fallow-cli/linux-x64-gnu) during bins" in fired["package_self_modified"]
+    # The same change to a package that is not one of its platform builds is still tampering.
+    installed["own_builds"] = []
+    assert set(_fired(_ctx(tmp_path, installed=installed))) == {"package_tampered"}
+
+
 def test_details_escape_package_text(tmp_path):
     assert esc("a b<script>\n%2f") == "a?b?script??%2f"
     gateway = [{"host": "registry.npmjs.org", "method": "PUT", "path": "/x\"><img src=x>", "kind": "publish", "status": 403}]
