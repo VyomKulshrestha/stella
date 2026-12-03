@@ -290,7 +290,12 @@ would refuse every verdict it signed. And it refuses to start when the sandbox i
 CA than its checkout's `sandbox/.ca/ca.pem` (the image is built with the CA of the checkout that
 built it; a fresh clone or another worktree makes its own): the gateway's certificate would not
 verify in the sandbox, every install would fail with `CERT_SIGNATURE_FAILURE`, and every release
-would come back `not_run`. `--once` handles at most one job; `--loop` keeps claiming, waiting
+would come back `not_run`. Every sandbox run checks the same before it starts, worker or not (a
+detonation, an agent scenario): an image that exists but trusts another CA, or none, is refused with
+the reason rather than run, because a sandbox whose HTTPS calls all fail shows the gateway nothing,
+and a package or agent that sent a planted token out would read as harmless. It is not rebuilt in
+place, since the image tag is shared by every checkout on the Docker host; `docker rmi` it to build
+it from this checkout. `--once` handles at most one job; `--loop` keeps claiming, waiting
 `--poll-seconds` when there is nothing to do.
 
 A verdict or a failure Darwin cannot take at that moment (no answer, 429, 5xx) is sent again three

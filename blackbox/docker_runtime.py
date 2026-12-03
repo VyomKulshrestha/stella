@@ -95,6 +95,10 @@ def _docker(args: list[str], timeout: int = 120, check: bool = True) -> subproce
 SANDBOX_CA_IN_IMAGE = "/usr/local/share/ca-certificates/blackbox-sandbox-ca.crt"  # where sandbox/Dockerfile puts ca.pem
 
 
+def _image_exists(image: str) -> bool:
+    return _docker(["image", "inspect", image], check=False).returncode == 0
+
+
 def image_ca(image: str) -> str | None:
     """The sandbox CA an image trusts (stripped PEM), or None when the image is missing or holds none."""
     proc = _docker(["run", "--rm", "--network", "none", "--entrypoint", "cat", image, SANDBOX_CA_IN_IMAGE],
@@ -277,16 +281,28 @@ class DockerRuntime:
         return out
 
     def _ensure_image(self, image: str) -> None:
-        if _docker(["image", "inspect", image], check=False).returncode == 0 and not self.rebuild:
+        ca_cert, _ = self._ensure_ca()
+        ours = ca_cert.read_text(encoding="ascii").strip()
+        if _image_exists(image) and not self.rebuild:
+            # The gateway's certificates are issued by this checkout's CA. An image built by another checkout (a fresh
+            # clone, another worktree: image tags are shared by every checkout on the Docker host) trusts that one's,
+            # so every HTTPS call in the sandbox fails and the gateway sees none of it: an agent that sent a planted
+            # token out was reported harmless. Refused, not rebuilt: the image is the other checkout's too.
+            trusted = image_ca(image)
+            if trusted != ours:
+                raise DockerError(
+                    f"the sandbox image {image} "
+                    + ("holds no sandbox CA" if trusted is None else "trusts another checkout's CA")
+                    + f", not this checkout's ({ca_cert}), so the gateway's certificates would not verify in the sandbox"
+                    f" and nothing it sends over HTTPS would be seen; run from the checkout that built the image, or"
+                    f" rebuild it from this one (docker rmi {image})")
             return
         if image not in IMAGE_DOCKERFILES:
             raise DockerError(f"no Dockerfile known for image {image!r}")
-        ca_cert, _ = self._ensure_ca()
         if image != BASE_IMAGE:
-            self._ensure_image(BASE_IMAGE)  # the derived image is FROM the base
-            # The derived image inherits the base's trust store, so a base built by another checkout (another CA) would
-            # carry that CA into this build: the gateway's certificates would not verify in the sandbox. Rebuild it first.
-            if not self.rebuild and image_ca(BASE_IMAGE) != ca_cert.read_text(encoding="ascii").strip():
+            # The derived image is FROM the base and inherits its trust store, so a base built by another checkout
+            # (another CA) would carry that CA into this build. Built here (again) when missing or trusting another CA.
+            if self.rebuild or not _image_exists(BASE_IMAGE) or image_ca(BASE_IMAGE) != ours:
                 self._build(BASE_IMAGE, ca_cert)
         self._build(image, ca_cert)
 
