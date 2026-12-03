@@ -1246,13 +1246,19 @@ class DockerSandbox:
         started = time.time()
         timed_out = False
         try:
-            proc = subprocess.run(["docker", *args], capture_output=True, timeout=timeout)
+            # Labelled with its owner like every container Stella creates (docker_runtime.sweep_orphans).
+            proc = subprocess.run(["docker", *dr._with_owner(args)], capture_output=True, timeout=timeout)
             code: int | None = proc.returncode
             stdout, stderr = proc.stdout, proc.stderr
         except subprocess.TimeoutExpired as exc:
             dr._docker(["rm", "-f", name], check=False)
             code, timed_out = None, True
             stdout, stderr = exc.stdout or b"", exc.stderr or b""
+        except BaseException:
+            # Interrupted (SIGTERM as SystemExit, Ctrl-C): ending `docker run` does not stop the container, which would
+            # keep running and hold the sandbox network, so the network could not be removed. Removed here.
+            dr._docker(["rm", "-f", name], check=False)
+            raise
         out_dir.mkdir(parents=True, exist_ok=True)
         (out_dir / f"{phase.name}.stdout.txt").write_bytes(stdout[:MAX_PHASE_OUTPUT])
         (out_dir / f"{phase.name}.stderr.txt").write_bytes(stderr[:MAX_PHASE_OUTPUT])

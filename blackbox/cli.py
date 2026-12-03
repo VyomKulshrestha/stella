@@ -546,9 +546,19 @@ def cmd_keys(args) -> int:
     return 0
 
 
+def exit_on_sigterm() -> None:
+    """Make SIGTERM end this process as SystemExit. systemd stops a service, and WSL a distro, with SIGTERM, whose default
+    ends Python at once: no `finally` ran, so the detonation under way kept its containers and networks. As SystemExit,
+    the detonation's cleanup runs first."""
+    import signal
+
+    signal.signal(signal.SIGTERM, lambda signum, frame: sys.exit(128 + signum))
+
+
 def cmd_detonate(args) -> int:
     from blackbox.detonate import detonate
 
+    exit_on_sigterm()
     result = detonate(
         args.ecosystem, args.package, args.version, Path(args.key), Path(args.out), previous=args.previous,
         seconds=args.seconds, test_packages=Path(args.test_packages) if args.test_packages else None,
@@ -590,6 +600,7 @@ def cmd_verify_verdict(args) -> int:
 def cmd_quarantine_worker(args) -> int:
     from blackbox.quarantine_worker import WorkerError, run_worker
 
+    exit_on_sigterm()
     try:
         run_worker(args.darwin_url, Path(args.key), Path(args.out), once=args.once, worker=args.worker,
                    poll_seconds=args.poll_seconds, seconds=args.seconds,

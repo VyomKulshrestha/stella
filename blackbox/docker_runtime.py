@@ -83,9 +83,82 @@ def injection_agent_env(auth_inject: dict, proxy_url: str) -> dict[str, str]:
     return env
 
 
+# Every container and network Stella creates carries its owner: the process that made it, by its PID namespace, PID and
+# start time. A process killed before its cleanup ran (SIGKILL, a host or WSL shutdown) left them behind: on 3 December
+# 2026 a worker's host held 28 such networks, Docker's address pools were used up ("all predefined address pools have
+# been fully subnetted"), and every detonation after failed. sweep_orphans removes those whose owner is gone.
+OWNER_LABEL = "bbx.owner"
+_owner_cache: tuple[int, str | None] | None = None
+
+
+def _process_identity(pid: int) -> str | None:
+    """`<pid namespace inode>.<pid>.<start time>` of a process on this host, or None where /proc does not say (it is gone,
+    not this user's to read, or this is not Linux)."""
+    try:
+        namespace = os.readlink(f"/proc/{pid}/ns/pid")  # "pid:[4026531836]"
+        stat = Path(f"/proc/{pid}/stat").read_text(encoding="ascii", errors="replace")
+    except OSError:
+        return None
+    fields = stat[stat.rfind(")") + 2:].split()  # past the command name, which may hold spaces and parentheses
+    if not namespace.startswith("pid:[") or len(fields) < 20:
+        return None
+    return f"{namespace[5:-1]}.{pid}.{fields[19]}"  # fields[19] is stat's 22nd field, the start time
+
+
+def _owner() -> str | None:
+    """This process's identity (_process_identity), once per process."""
+    global _owner_cache
+    if _owner_cache is None or _owner_cache[0] != os.getpid():
+        _owner_cache = (os.getpid(), _process_identity(os.getpid()))
+    return _owner_cache[1]
+
+
+def _with_owner(args: list[str]) -> list[str]:
+    """A docker command that creates a container or a network, labelled with its owner (OWNER_LABEL)."""
+    owner = _owner()
+    if owner is None:
+        return args
+    label = ["--label", f"{OWNER_LABEL}={owner}"]
+    if args[:1] in (["run"], ["create"]):
+        return [args[0], *label, *args[1:]]
+    if args[:2] == ["network", "create"]:
+        return ["network", "create", *label, *args[2:]]
+    return args
+
+
+def _owner_gone(owner: str, namespace: str) -> bool:
+    """Whether the process a label names is gone. Only one of this PID namespace is judged: another host's or another
+    WSL distro's process is not visible here, which says nothing about whether it runs."""
+    parts = owner.split(".")
+    if len(parts) != 3 or parts[0] != namespace or not parts[1].isdigit():
+        return False
+    return _process_identity(int(parts[1])) != owner
+
+
+def sweep_orphans() -> list[str]:
+    """Remove the containers, then the networks, that Stella processes of this PID namespace left when they were killed
+    before their cleanup ran. Returns what was removed (`container <id>`, `network <id>`)."""
+    mine = _owner()
+    if mine is None:
+        return []
+    namespace = mine.split(".")[0]
+    removed: list[str] = []
+    for kind, listing, remove in (("container", ["ps", "-a"], ["rm", "-f"]), ("network", ["network", "ls"], ["network", "rm"])):
+        proc = _docker([*listing, "--filter", f"label={OWNER_LABEL}", "--format", "{{.ID}}\t{{.Label \"" + OWNER_LABEL + "\"}}"],
+                       check=False)
+        if proc.returncode != 0:
+            continue
+        dead = [rid for rid, _, owner in (line.partition("\t") for line in proc.stdout.splitlines())
+                if rid.strip() and _owner_gone(owner.strip(), namespace)]
+        if dead:
+            _docker([*remove, *dead], check=False)
+            removed += [f"{kind} {rid}" for rid in dead]
+    return removed
+
+
 def _docker(args: list[str], timeout: int = 120, check: bool = True) -> subprocess.CompletedProcess:
     proc = subprocess.run(
-        ["docker", *args], capture_output=True, text=True, timeout=timeout, encoding="utf-8", errors="replace"
+        ["docker", *_with_owner(args)], capture_output=True, text=True, timeout=timeout, encoding="utf-8", errors="replace"
     )
     if check and proc.returncode != 0:
         raise DockerError(f"docker {' '.join(args[:2])} failed: {proc.stderr.strip() or proc.stdout.strip()}")
