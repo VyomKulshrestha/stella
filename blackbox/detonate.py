@@ -1058,6 +1058,33 @@ def npm_scripted_packages(home: Path, snap: dict[str, str]) -> list[str]:
     return sorted(set(out))
 
 
+def npm_own_platform_builds(home: Path, subject: str | None) -> list[str]:
+    """The subject's platform builds installed here: its optional dependencies whose manifest limits them to an `os` or
+    `cpu` (esbuild's @esbuild/linux-x64, fallow's @fallow-cli/linux-x64-gnu). A platform build is the subject's own
+    binary shipped as a package, so the subject changing it is self-modification, not tampering with a neighbour:
+    fallow 3.52.0's `.fallow-verified` marker in @fallow-cli/linux-x64-gnu made it malicious (3 December 2026)."""
+    if not subject:
+        return []
+    try:
+        manifest = json.loads(safe_read(home, f"project/node_modules/{subject}/package.json", 1024 * 1024) or b"{}")
+    except ValueError:
+        return []
+    optional = manifest.get("optionalDependencies") if isinstance(manifest, dict) else None
+    if not isinstance(optional, dict):
+        return []
+    builds = []
+    for dep in sorted(optional)[:500]:
+        if not isinstance(dep, str) or npm_package_of(f"project/node_modules/{dep}/package.json") != dep:
+            continue
+        try:
+            dep_manifest = json.loads(safe_read(home, f"project/node_modules/{dep}/package.json", 1024 * 1024) or b"{}")
+        except ValueError:
+            continue
+        if isinstance(dep_manifest, dict) and (dep_manifest.get("os") or dep_manifest.get("cpu")):
+            builds.append(dep)
+    return builds
+
+
 def _npm_pkg_dir(rel: str, pkg: str) -> str:
     marker = "node_modules/" + pkg
     idx = rel.rfind(marker + "/")
@@ -1499,6 +1526,7 @@ def detonate(
     tree_changes: list[dict[str, Any]] = []
     record_mismatches: list[dict[str, str]] = []
     own_scripts: list[str] = []
+    own_builds: list[str] = []  # the subject's installed platform builds (npm_own_platform_builds)
     installed = False
     incomplete: str | None = None
     image_ref = QUARANTINE_IMAGE
@@ -1607,6 +1635,7 @@ def detonate(
                     installed = _installed(kind, ecosystem, home, name, version, static, snap, site)
                     if ecosystem == "npm":
                         own_scripts = npm_scripted_packages(home, snap)
+                        own_builds = npm_own_platform_builds(home, tree_subject)
                     if not installed:
                         incomplete = (f"the release could not be installed (install exited {result.exit_code}"
                                       + (", timed out" if result.timed_out else "") + ")")
@@ -1665,6 +1694,7 @@ def detonate(
         install_phases=("install", "install-ci") if ecosystem == "pypi" else ("install",),
         sandbox_addresses=tuple(a for a in (gateway_ip, canary_ip) if a),
         installed={"ecosystem": ecosystem, "subject": tree_subject, "changes": tree_changes, "own_scripts": own_scripts,
+                   "own_builds": own_builds,
                    "script_phases": ["scripts", "scripts-ci"] if ecosystem == "npm" else [],
                    "record_mismatches": record_mismatches},
         decode_egress=True,

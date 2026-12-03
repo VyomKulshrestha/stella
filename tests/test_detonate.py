@@ -536,3 +536,21 @@ def test_artifacts_are_release_files_only():
     arts = det._artifacts(static, gateway, "pypi", "requests", "2.34.2", notes)
     assert [a["filename"] for a in arts] == ["requests-2.34.2.tar.gz", "requests-2.34.2-py3-none-any.whl"]
     assert "differs from the file the static checks read" in notes[0]  # the sdist served != the sdist read
+
+
+def test_a_subjects_platform_builds_are_its_optional_dependencies_limited_to_an_os_or_cpu(tmp_path):
+    home = tmp_path / "home"
+
+    def pkg(name, manifest):
+        d = home / "project" / "node_modules" / name
+        d.mkdir(parents=True)
+        (d / "package.json").write_text(json.dumps(manifest))
+
+    pkg("fallow", {"name": "fallow", "optionalDependencies": {
+        "@fallow-cli/linux-x64-gnu": "3.52.0", "@fallow-cli/darwin-arm64": "3.52.0", "chalk": "5.0.0", "../evil": "1"}})
+    pkg("@fallow-cli/linux-x64-gnu", {"name": "@fallow-cli/linux-x64-gnu", "os": ["linux"], "cpu": ["x64"]})
+    pkg("chalk", {"name": "chalk"})  # optional, but not limited to a platform: a neighbour, not the subject's own build
+    # darwin-arm64 is not installed on linux-x64; ../evil names no package
+    assert det.npm_own_platform_builds(home, "fallow") == ["@fallow-cli/linux-x64-gnu"]
+    assert det.npm_own_platform_builds(home, "chalk") == []
+    assert det.npm_own_platform_builds(home, "missing") == [] and det.npm_own_platform_builds(home, None) == []

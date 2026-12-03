@@ -476,10 +476,12 @@ def _tamper_split(ctx: EvalContext) -> tuple[list[str], list[str]]:
     npm: a change under node_modules/<pkg>/ after the install phase. During a phase that runs
     install scripts, a package with scripts of its own may change its own files (a native build);
     any other change to a package other than the subject is tampering, and the subject changing its
-    own files outside its own scripts is self-modification. PyPI: a file that no longer matches the
-    hash pip recorded for it (RECORD)."""
+    own files outside its own scripts is self-modification. The subject's platform builds (`own_builds`:
+    its optional dependencies limited to an os or cpu, its own binary shipped as a package) are the
+    subject's own files. PyPI: a file that no longer matches the hash pip recorded for it (RECORD)."""
     inst = ctx.installed or {}
     subject = inst.get("subject")
+    own = {subject, *(inst.get("own_builds") or ())}
     own_scripts = set(inst.get("own_scripts") or ())
     script_phases = set(inst.get("script_phases") or ())
     tampered: list[str] = []
@@ -491,7 +493,7 @@ def _tamper_split(ctx: EvalContext) -> tuple[list[str], list[str]]:
         if phase in script_phases and pkg in own_scripts:
             continue
         line = f"{c.get('op')} {esc(c.get('path'))} ({esc(pkg)}) during {phase}"
-        (selfmod if pkg == subject else tampered).append(line)
+        (selfmod if pkg in own else tampered).append(line)
     for m in inst.get("record_mismatches") or ():
         if _ignorable_tree_path(m.get("path", "")):
             continue
