@@ -165,7 +165,16 @@ def native_findings(cur: dict[str, bytes], prev: dict[str, bytes] | None, previo
 # -- the galleries ------------------------------------------------------------------------------
 
 
+def vsix_filename(publisher: str, extension: str, version: str, platform: str | None) -> str:
+    """A release's .vsix as Open VSX and Darwin name it: `publisher.name-1.2.3.vsix`, `…@linux-x64.vsix` for a platform
+    build. Named without its platform, a linux-x64 build's verdict named no file Darwin holds and was refused (422)."""
+    suffix = "" if platform in (None, "", "universal") else f"@{platform}"
+    return f"{publisher}.{extension}-{version}{suffix}.vsix"
+
+
 def _openvsx_meta(src, publisher: str, extension: str, version: str, missing: list[bool]) -> dict | None:
+    """The version's build the sandbox runs: universal, else linux-x64. Open VSX answers the version's address of an
+    extension that has only platform builds with one of them (meta.pyrefly 1.5.1: alpine-arm64), which is not taken."""
     base = f"{OPENVSX_API}/{urllib.parse.quote(publisher)}/{urllib.parse.quote(extension)}"
     for url in (f"{base}/{urllib.parse.quote(version)}", f"{base}/linux-x64/{urllib.parse.quote(version)}"):
         try:
@@ -174,7 +183,10 @@ def _openvsx_meta(src, publisher: str, extension: str, version: str, missing: li
             missing.append(str(exc) == "HTTP 404")
             continue
         if isinstance(doc, dict) and isinstance(doc.get("files"), dict) and not doc.get("error"):
-            return doc
+            if doc.get("targetPlatform") in SANDBOX_PLATFORMS:
+                return doc
+            missing.append(True)  # another platform's build: the version has none here yet, or the next address has it
+            continue
         missing.append(True)
     return None
 
@@ -256,7 +268,6 @@ def check(ecosystem: str, name: str, version: str, previous: str | None, src=Non
     publisher, extension = split_name(name)
     src = src or source()
     result = StaticResult(ecosystem, name, version, previous)
-    filename = f"{publisher}.{extension}-{version}.vsix"
     if ecosystem == "openvsx":
         cur, missing = _openvsx_release(src, publisher, extension, version)
         prev, _ = _openvsx_release(src, publisher, extension, previous) if previous else (None, False)
@@ -276,6 +287,7 @@ def check(ecosystem: str, name: str, version: str, previous: str | None, src=Non
         result.previous_found = prev is not None
         if prev is None:
             result.notes.append(f"previous version {esc(previous)} is not in the gallery; change-based checks not run")
+    filename = vsix_filename(publisher, extension, version, cur.get("platform"))
     data = _fetch(src, ecosystem, cur, filename, result, True, job_artifacts)
     if data is None:
         return result
@@ -288,7 +300,8 @@ def check(ecosystem: str, name: str, version: str, previous: str | None, src=Non
     result.payload = data
     prev_files = None
     if prev is not None:
-        prev_data = _fetch(src, ecosystem, prev, f"{publisher}.{extension}-{previous}.vsix", result, False, None)
+        prev_data = _fetch(src, ecosystem, prev, vsix_filename(publisher, extension, previous, prev.get("platform")), result,
+                           False, None)
         try:
             prev_files = vsix_files(prev_data) if prev_data is not None else None
         except (StaticError, zipfile.BadZipFile, OSError, EOFError) as exc:
