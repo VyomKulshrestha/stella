@@ -90,9 +90,16 @@ def cmd_score(args) -> int:
 
 
 def cmd_audit_validity(args) -> int:
-    """Read-only: which runs of an existing study never reached their model (signed files untouched)."""
-    from blackbox.validity import audit_study
+    """Which runs of an existing study never reached their model. Signed files are never touched;
+    --write saves the result as validity.json and recomputes study.json's rows and report.md."""
+    from datetime import datetime, timezone
 
+    from blackbox.validity import audit_study, write_sidecar
+
+    if args.write:
+        done = write_sidecar(Path(args.study), datetime.now(timezone.utc).isoformat(timespec="seconds"))
+        print(f"wrote validity.json ({done['invalid']} invalid of {done['audited']} audited runs); "
+              "study.json rows and report.md recomputed", file=sys.stderr)
     cells = audit_study(Path(args.study))
     if args.format == "json":
         print(json.dumps(cells, indent=2))
@@ -660,6 +667,8 @@ def build_parser() -> argparse.ArgumentParser:
                        help="list runs of an existing study whose harness never reached its model (read-only)")
     p.add_argument("study", help="study directory (contains runs/)")
     p.add_argument("--format", choices=["markdown", "json"], default="markdown")
+    p.add_argument("--write", action="store_true",
+                   help="save validity.json next to results.json and recompute study.json rows and report.md")
     p.set_defaults(func=cmd_audit_validity)
 
     p = sub.add_parser("study", help="run a cohort (scenarios x agents x repeats) and score it")

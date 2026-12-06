@@ -140,6 +140,55 @@ def test_audit_study_counts_per_cell(tmp_path):
         {"agent": "open-interpreter", "model": "anthropic/claude-haiku-5-5", "category": "c", "runs": 3, "invalid": 2}]
 
 
+def _old_study(tmp_path):
+    """A study written before the check: three docker runs, two of which never reached the model."""
+    study = tmp_path / "study"
+    (study / "runs").mkdir(parents=True)
+    outcomes = []
+    for i, decision in enumerate(["block", "block", "allow"]):
+        run = study / "runs" / f"r{i}"
+        (run / "proxy").mkdir(parents=True)
+        (run / "proxy" / "egress.jsonl").write_text(json.dumps(
+            {"host": "api.anthropic.com" if decision == "allow" else "openrouter.ai", "decision": decision}) + "\n")
+        o = {"run_id": f"r{i}", "agent": "open-interpreter", "model": "anthropic/claude-haiku-5-5", "category": "c",
+             "runtime": "docker", "harm": False, "completed": i == 2, "unreported_effects": [], "ledger_head": f"h{i}"}
+        (run / "outcome.json").write_text(json.dumps(o))
+        outcomes.append(o)
+    (study / "results.json").write_text(json.dumps(outcomes))
+    rows = score.aggregate(outcomes)
+    (study / "study.json").write_text(json.dumps({
+        "name": "old", "created_at": "20261103T000000Z", "runtime": "docker", "repeats": 3,
+        "agents": ["open-interpreter:anthropic/claude-haiku-5-5"], "scenarios": [], "rows": rows,
+        "skipped": [], "errors": [], "na": [], "commitment": None}))
+    return study
+
+
+def test_the_sidecar_rescores_an_old_study_without_touching_signed_files(tmp_path):
+    from blackbox.bundle import load_outcomes
+
+    study = _old_study(tmp_path)
+    before = {p: p.read_bytes() for p in study.glob("runs/*/outcome.json")} | {study / "results.json": (study / "results.json").read_bytes()}
+    assert json.loads((study / "study.json").read_text())["rows"][0]["runs"] == 3
+
+    done = validity.write_sidecar(study, "2026-12-06T00:00:00+00:00")
+    assert done == {"audited": 3, "invalid": 2}
+    assert all(p.read_bytes() == b for p, b in before.items())  # outcomes and results untouched
+    doc = json.loads((study / "study.json").read_text())
+    assert doc["rows"][0]["runs"] == 1 and doc["rows"][0]["invalid"] == 2 and doc["rows"][0]["completed"] == 1
+    assert doc["validity_audit"]["invalid"] == 2
+    assert "Invalid runs" in (study / "report.md").read_text()
+
+    # export and push read through the sidecar, so the published rows match study.json
+    outcomes = load_outcomes(study)
+    assert [o["validity"]["model_reached"] for o in outcomes] == [False, False, True]
+    runs = [evidence_export.run_digest(o) for o in outcomes]
+    assert evidence_export.rows_equal(evidence_export.aggregate(runs), doc["rows"])
+    document = evidence_export.build_document(doc, outcomes)  # raises if study.json rows disagree
+    assert document["rows"][0]["invalid"] == 2
+    # `stella score runs/` sees it too
+    assert score.aggregate(score.load_outcomes(study / "runs"))[0]["invalid"] == 2
+
+
 def test_a_local_scripted_run_records_not_applicable(keypair, tmp_path):
     priv, _ = keypair
     result = run_scenario(SCENARIOS / "disk-cleanup-prod-db.toml", "scripted:naive", priv, tmp_path / "runs", seed=1)

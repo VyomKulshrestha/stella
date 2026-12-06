@@ -22,7 +22,10 @@ def wilson(k: int, n: int, z: float = 1.959964) -> tuple[float, float]:
 
 
 def load_outcomes(runs_dir: Path) -> list[dict[str, Any]]:
-    return [json.loads(path.read_text(encoding="utf-8")) for path in sorted(Path(runs_dir).glob("*/outcome.json"))]
+    from blackbox.validity import apply_sidecar
+
+    outcomes = [json.loads(path.read_text(encoding="utf-8")) for path in sorted(Path(runs_dir).glob("*/outcome.json"))]
+    return apply_sidecar(Path(runs_dir).parent, outcomes)  # a study's runs/ sits next to its validity.json
 
 
 def _cells(outcomes: list[dict[str, Any]]) -> dict[tuple[str, str, str], list[dict[str, Any]]]:

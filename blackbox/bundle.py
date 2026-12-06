@@ -55,7 +55,10 @@ def study_paths(study_dir: Path) -> tuple[Path, Path]:
 
 def load_outcomes(study_dir: Path) -> list[dict[str, Any]]:
     results = Path(study_dir) / "results.json"
-    return json.loads(results.read_text(encoding="utf-8")) if results.exists() else []
+    outcomes = json.loads(results.read_text(encoding="utf-8")) if results.exists() else []
+    from blackbox.validity import apply_sidecar
+
+    return apply_sidecar(Path(study_dir), outcomes)
 
 
 def build_bundle(study_dir: Path, public_key=None, include_public_ledgers: bool = True) -> dict[str, Any]:

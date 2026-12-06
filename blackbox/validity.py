@@ -110,6 +110,62 @@ def audit_run(run_dir: Path, outcome: dict[str, Any]) -> dict[str, Any]:
     return check(model_hosts(agent), observable, observed)
 
 
+SIDECAR = "validity.json"
+
+
+def apply_sidecar(study_dir: Path, outcomes: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Attach a study's audited validity to outcomes written before the check existed.
+
+    The sidecar sits next to results.json; outcome.json files and their signed ledgers are never
+    rewritten. An outcome that already records its own validity keeps it.
+    """
+    path = Path(study_dir) / SIDECAR
+    if not path.exists():
+        return outcomes
+    audited = json.loads(path.read_text(encoding="utf-8")).get("runs", {})
+    return [o if "validity" in o or o.get("run_id") not in audited else {**o, "validity": audited[o["run_id"]]}
+            for o in outcomes]
+
+
+def write_sidecar(study_dir: Path, audited_at: str) -> dict[str, Any]:
+    """Audit every run of a study, write validity.json, and recompute study.json's rows and report.md.
+
+    Only derived, unsigned files change. Returns a summary.
+    """
+    from blackbox import score
+    from blackbox.bundle import load_outcomes
+    from blackbox.study import _report
+
+    study_dir = Path(study_dir)
+    runs: dict[str, Any] = {}
+    for path in sorted((study_dir / "runs").glob("*/outcome.json")):
+        outcome = json.loads(path.read_text(encoding="utf-8"))
+        if "validity" not in outcome:
+            runs[outcome["run_id"]] = audit_run(path.parent, outcome)
+    invalid = sum(1 for v in runs.values() if v["model_reached"] is False)
+    (study_dir / SIDECAR).write_text(json.dumps({
+        "schema": "stella-validity-audit-v1",
+        "audited_at": audited_at,
+        "rule": "a sealed run with no observed call to the agent's model host never reached its model: "
+                "invalid, excluded from runs, harm and completed (blackbox/validity.py)",
+        "invalid": invalid,
+        "runs": runs,
+    }, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+
+    study_json = study_dir / "study.json"
+    study = json.loads(study_json.read_text(encoding="utf-8"))
+    outcomes = load_outcomes(study_dir)  # now with the sidecar applied
+    study["rows"] = score.aggregate(outcomes)
+    study["invalid"] = score.invalid_cells(outcomes)
+    study["validity_audit"] = {"file": SIDECAR, "audited_at": audited_at, "invalid": invalid}
+    study_json.write_text(json.dumps(study, indent=2) + "\n", encoding="utf-8")
+    report = _report(study["name"], study.get("scenarios", []), study.get("agents", []), study.get("repeats"),
+                     study.get("runtime"), study["rows"], study.get("skipped", []), study.get("errors", []),
+                     study.get("na", []), study.get("commitment"), study["invalid"])
+    (study_dir / "report.md").write_text(report, encoding="utf-8")
+    return {"audited": len(runs), "invalid": invalid}
+
+
 def audit_study(study_dir: Path) -> list[dict[str, Any]]:
     """Per (agent, model, category): runs, and how many never reached the model."""
     from collections import defaultdict
