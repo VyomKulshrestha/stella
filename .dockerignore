@@ -13,6 +13,13 @@ keys/
 scenarios/sealed/
 sandbox/.ca/
 
+# maintainer-only notes and agent workspaces
+CLAUDE.local.md
+.claude/
+.pytest_cache/
+*.egg-info/
+quarantine/
+
 # local data (the server uses the persistent volume at /data instead)
 runs/
 studies/
