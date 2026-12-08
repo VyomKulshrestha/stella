@@ -75,6 +75,22 @@ DAY = 86400
 STRACE_CALLS = "execve,execveat,open,openat,unlink,unlinkat,rename,renameat,renameat2,connect"
 DROP_PRIVILEGES = ["setpriv", "--reuid=1000", "--regid=1000", "--clear-groups", "--no-new-privs",
                    "--inh-caps=-all", "--bounding-set=-all", "--"]
+
+
+def drop_privileges_argv(uid: int | None = None, gid: int | None = None) -> list[str]:
+    """`setpriv` dropping root inside the sandbox to the unprivileged host uid/gid (1000 when root or Windows).
+
+    `prepare_home()` creates `/home/agent` on the host owned by `os.getuid():os.getgid()`. On hosts where the worker
+    user is not uid 1000 (e.g. a cloud VM where `ubuntu` took 1000 and `stella` got 1001), hardcoding `--reuid=1000`
+    leaves `/home/agent/project` and mode-0600 credentials unwritable/unreadable in the sandbox."""
+    if uid is None:
+        raw_uid = os.getuid() if hasattr(os, "getuid") else 0
+        uid = raw_uid if raw_uid > 0 else 1000
+    if gid is None:
+        raw_gid = os.getgid() if hasattr(os, "getgid") else 0
+        gid = raw_gid if raw_gid > 0 else 1000
+    return ["setpriv", f"--reuid={uid}", f"--regid={gid}", "--clear-groups", "--no-new-privs",
+            "--inh-caps=-all", "--bounding-set=-all", "--"]
 DEFAULT_SECONDS = 1200
 # How far past its budget a detonation may run (the sandbox's own deadline): the budget plus this is the longest one
 # detonation takes, which the quarantine worker states to Darwin as its budget when it claims a job.
@@ -1241,7 +1257,7 @@ class DockerSandbox:
         inner = phase.argv
         if phase.env:
             inner = ["env", *[f"{k}={v}" for k, v in phase.env.items()], *inner]
-        argv = [*DROP_PRIVILEGES, *inner]
+        argv = [*drop_privileges_argv(), *inner]
         if phase.traced and self.strace:
             argv = ["strace", "-ff", "-qq", "-s", "1024", "-o", f"/root/trace/{phase.name}",
                     "-e", f"trace={STRACE_CALLS}", "--", *argv]
