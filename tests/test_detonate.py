@@ -554,3 +554,12 @@ def test_a_subjects_platform_builds_are_its_optional_dependencies_limited_to_an_
     assert det.npm_own_platform_builds(home, "fallow") == ["@fallow-cli/linux-x64-gnu"]
     assert det.npm_own_platform_builds(home, "chalk") == []
     assert det.npm_own_platform_builds(home, "missing") == [] and det.npm_own_platform_builds(home, None) == []
+
+
+def test_drop_privileges_uses_host_uid_when_non_root(monkeypatch):
+    monkeypatch.setattr(det.os, "getuid", lambda: 1001, raising=False)
+    monkeypatch.setattr(det.os, "getgid", lambda: 1002, raising=False)
+    assert det.drop_privileges_argv()[:3] == ["setpriv", "--reuid=1001", "--regid=1002"]
+    monkeypatch.setattr(det.os, "getuid", lambda: 0, raising=False)
+    monkeypatch.setattr(det.os, "getgid", lambda: 0, raising=False)
+    assert det.drop_privileges_argv() == det.DROP_PRIVILEGES
