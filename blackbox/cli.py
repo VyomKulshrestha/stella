@@ -702,6 +702,55 @@ def cmd_revoke_key(args) -> int:
     return 1
 
 
+def _deletion_summary(s: dict) -> str:
+    """The counts a key deletion removed (or would remove); never the customer."""
+    return (f"{s['keys']} key record(s), {s['sessions']} session(s), {s['usage_weeks']} usage week(s), "
+            f"{s['feed_tokens']} feed token(s), {s['replacements']} replacement record(s), the contents of "
+            f"{s['recording_contents']} vault recording(s); {s['integrity_records_kept']} integrity record(s) "
+            f"kept and unlinked from the key; {s['provider_refs_blocked']} provider reference(s) kept as a hash "
+            "so later webhook events for them are ignored")
+
+
+def cmd_delete_key(args) -> int:
+    """Delete a key record on request: the key stops working, the customer and provider ids are removed
+    from it and from every key in its replacement chain, with its usage, sessions, feed tokens, replacement
+    history and vault contents. Integrity records stay. Prints counts, never the customer."""
+    if (args.token is None) == (args.customer is None):
+        print("error: pass a raw key or a key-hash prefix of 8+ hex characters, or --customer", file=sys.stderr)
+        return 1
+    if args.url:
+        from blackbox import client
+
+        admin = client.read_key("STELLA_ADMIN_KEY", args.admin_key_file)
+        if args.customer is not None:
+            body = {"customer": args.customer}
+        elif re.fullmatch(r"[0-9a-f]{8,64}", args.token):
+            body = {"key_hash": args.token}
+        else:
+            body = {"token": args.token}
+        status, out = client.post_json(f"{args.url.rstrip('/')}/admin/keys/delete", body | {"dry_run": args.dry_run},
+                                       admin)
+        if status != 200:
+            print(f"error: {status} {out.get('error') if isinstance(out, dict) else out}", file=sys.stderr)
+            return 1
+        summary = out
+    else:
+        from blackbox.hosted import Store
+
+        store = Store(args.db)
+        try:
+            summary = store.delete_key_records(token=args.token, customer=args.customer, dry_run=args.dry_run)
+        except (LookupError, ValueError) as exc:
+            print(f"error: {exc.args[0] if exc.args else exc}", file=sys.stderr)
+            return 1
+        finally:
+            store.close()
+    print(("would delete: " if args.dry_run else "deleted: ") + _deletion_summary(summary))
+    if args.dry_run:
+        print("dry run: nothing was changed")
+    return 0
+
+
 def cmd_keys(args) -> int:
     if args.url:
         from blackbox import client
@@ -1106,6 +1155,17 @@ def build_parser() -> argparse.ArgumentParser:
                                  "key or a key-hash prefix of 8+ characters")
     p.add_argument("--admin-key-file")
     p.set_defaults(func=cmd_revoke_key)
+
+    p = sub.add_parser("delete-key", help="delete a key record on request: the key, its customer and provider ids, "
+                                          "usage, sessions, feed and vault contents (integrity records stay)")
+    p.add_argument("token", nargs="?", help="the raw key or a key-hash prefix of 8+ hex characters (from `keys`)")
+    p.add_argument("--customer", help="every key issued to this exact email address or name (case ignored)")
+    p.add_argument("--dry-run", action="store_true", help="print what would be removed and change nothing")
+    tgt = p.add_mutually_exclusive_group(required=True)
+    tgt.add_argument("--db", help="local sqlite store")
+    tgt.add_argument("--url", help="server base URL (admin key in $STELLA_ADMIN_KEY)")
+    p.add_argument("--admin-key-file")
+    p.set_defaults(func=cmd_delete_key)
 
     p = sub.add_parser("keys", help="list issued access keys (hashes only, never the raw keys)")
     p.add_argument("--db", default="studies.db")

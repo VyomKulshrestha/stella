@@ -158,7 +158,14 @@ ADAPTERS: dict[str, type[MoRAdapter]] = {"generic": GenericHmacAdapter, "polar":
 
 def fulfill(store, event: FulfillmentEvent, provider: str, derive_secret: str) -> dict:
     """Apply a parsed event to the store. Returns a small outcome dict (for logging and the webhook
-    response) -- never the raw key, so it is not echoed back over the webhook channel."""
+    response) -- never the raw key, so it is not echoed back over the webhook channel.
+
+    An event for a subscription or order whose key record was deleted on request (`Store.ref_deleted`) is
+    acknowledged and ignored: a renewal, a replayed payment, a cancellation or a refund must not bring the
+    customer's data back. The outcome then carries no reference, so the log line names nothing."""
+    if store.ref_deleted(provider, event.provider_ref) or (
+            event.claim_ref and store.ref_deleted(provider, event.claim_ref)):
+        return {"action": event.action, "ignored": True, "note": "the key record was deleted on request"}
     if event.action == "issue":
         # An issue event without its own checkout id is a renewal (Polar: order.paid for the next period
         # carries the subscription id and no checkout id) or a replay. If the subscription already holds

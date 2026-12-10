@@ -147,7 +147,12 @@ CREATE TABLE IF NOT EXISTS key_usage (
     key_hash TEXT NOT NULL, week TEXT NOT NULL,
     PRIMARY KEY (key_hash, week)
 );
+CREATE TABLE IF NOT EXISTS deleted_refs (
+    ref_hash TEXT PRIMARY KEY, at TEXT NOT NULL
+);
 """
+
+DELETED = "deleted"   # status of a key record deleted on request, and the owner of its integrity records
 
 SESSION_DAYS = 30
 KEY_REPLACEMENTS_PER_DAY = 3              # per key lineage, by the subscriber (admin replacements are exempt)
@@ -176,6 +181,8 @@ class Store:
         # never sees a half-applied write. Every access below also goes through self._lock, so a
         # revoke write cannot be lost to a concurrent /claim read on this shared connection.
         self.db.execute("PRAGMA busy_timeout=5000")
+        # deleted rows are overwritten in the file, not left in free pages (key records deleted on request)
+        self.db.execute("PRAGMA secure_delete=ON")
         try:
             self.db.execute("PRAGMA journal_mode=WAL")
         except sqlite3.OperationalError:
@@ -892,6 +899,132 @@ class Store:
         with self._lock:
             return [dict(r) for r in self.db.execute(q + " ORDER BY created_at DESC").fetchall()]
 
+    # -- deleting a key record on request ---------------------------------------------------------
+
+    @staticmethod
+    def _ref_digest(provider: str, ref: str) -> str:
+        """What is kept of a deleted key's provider reference: a hash, so a later webhook event for it
+        is recognised and ignored, never the reference itself."""
+        return hashlib.sha256(f"stella-deleted-ref-v1:{provider}:{ref}".encode("utf-8")).hexdigest()
+
+    def ref_deleted(self, provider: str, ref: str | None) -> bool:
+        if not ref:
+            return False
+        with self._lock:
+            row = self.db.execute("SELECT 1 FROM deleted_refs WHERE ref_hash=?",
+                                  (self._ref_digest(provider, ref),)).fetchone()
+        return row is not None
+
+    def _key_family(self, seeds: set[str]) -> set[str]:
+        """The keys deleting `seeds` covers (call under self._lock): every key before and after each one in
+        its replacement chain, and every other key of the same self-serve subscription or order (a second
+        key minted by a renewal before that was fixed). Invoice keys that share a PO are separate seats."""
+        family, todo = set(), list(seeds)
+        while todo:
+            h = todo.pop()
+            if h in family:
+                continue
+            family.add(h)
+            for r in self.db.execute("SELECT old_hash, new_hash FROM key_rotations WHERE old_hash=? OR new_hash=?",
+                                     (h, h)):
+                todo += [r["old_hash"], r["new_hash"]]
+            row = self.db.execute("SELECT provider, provider_ref FROM api_keys WHERE key_hash=?", (h,)).fetchone()
+            if row and row["provider"] != "invoice" and row["provider_ref"]:
+                todo += [r["key_hash"] for r in self.db.execute(
+                    "SELECT key_hash FROM api_keys WHERE provider=? AND provider_ref=?",
+                    (row["provider"], row["provider_ref"]))]
+        return family
+
+    def delete_key_records(self, token: str | None = None, customer: str | None = None,
+                           dry_run: bool = False) -> dict[str, Any]:
+        """Delete the personal data behind a key, on request. `token` is a raw key or a key-hash prefix of
+        8 to 64 lowercase hex characters (it must match one key); `customer` is the exact email address or
+        name the keys were issued to (case ignored). The whole family of each matched key is covered
+        (`_key_family`). Returns counts only, never the customer; raises LookupError if nothing matches and
+        ValueError if a prefix matches more than one key.
+
+        The key rows stay, anonymised, with status `deleted`: no customer, provider ref, last-used day or
+        key prefix, so the key never works again and a replayed payment event cannot re-insert its hash.
+        Each provider reference is kept only as a hash in `deleted_refs`, so a later renewal, cancellation or
+        refund event for it is ignored (`billing.fulfill`). Sessions, usage weeks, feed tokens and the
+        replacement history are deleted, the vault contents are deleted, and each integrity record stays
+        at /v/<id> with its owner set to `deleted`."""
+        if (token is None) == (customer is None):
+            raise ValueError("pass a key or a customer, not both")
+        with self._lock:
+            if customer is not None:
+                who = customer.strip().lower()
+                if not who:
+                    raise ValueError("the customer is empty")
+                seeds = {r["key_hash"] for r in self.db.execute(
+                    "SELECT key_hash FROM api_keys WHERE status != ? AND lower(trim(customer)) = ?", (DELETED, who))}
+            else:
+                token = token.strip()
+                if re.fullmatch(r"[0-9a-f]{8,64}", token):
+                    seeds = {r["key_hash"] for r in self.db.execute(
+                        "SELECT key_hash FROM api_keys WHERE status != ? AND key_hash LIKE ?", (DELETED, token + "%"))}
+                    if len(seeds) > 1:
+                        raise ValueError(f"{len(seeds)} keys start with {token}; pass a longer key-hash prefix")
+                else:
+                    seeds = {r["key_hash"] for r in self.db.execute(
+                        "SELECT key_hash FROM api_keys WHERE status != ? AND key_hash = ?", (DELETED, _hash_key(token)))}
+            if not seeds:
+                raise LookupError("no key record matches")
+            family = sorted(self._key_family(seeds))
+            marks = ",".join("?" * len(family))
+
+            def count(sql: str, args: tuple = ()) -> int:
+                return int(self.db.execute(sql, (*family, *args)).fetchone()[0])
+
+            keys = self.db.execute(f"SELECT key_hash, provider, provider_ref FROM api_keys "
+                                   f"WHERE key_hash IN ({marks}) AND status != ?", (*family, DELETED)).fetchall()
+            refs = {self._ref_digest(k["provider"], k["provider_ref"]) for k in keys
+                    if k["provider"] != "invoice" and k["provider_ref"]}
+            recordings = self.db.execute(f"SELECT id, blob, deleted_at FROM vault WHERE owner IN ({marks})",
+                                         family).fetchall()
+            summary = {
+                "keys": len(keys),
+                "sessions": count(f"SELECT COUNT(*) FROM sessions WHERE key_hash IN ({marks})"),
+                "usage_weeks": count(f"SELECT COUNT(*) FROM key_usage WHERE key_hash IN ({marks})"),
+                "feed_tokens": count(f"SELECT COUNT(*) FROM feeds WHERE key_hash IN ({marks})"),
+                "replacements": int(self.db.execute(
+                    f"SELECT COUNT(*) FROM key_rotations WHERE old_hash IN ({marks}) OR new_hash IN ({marks})",
+                    (*family, *family)).fetchone()[0]),
+                "recording_contents": sum(1 for r in recordings if not r["deleted_at"]),
+                "integrity_records_kept": len(recordings),
+                "provider_refs_blocked": len(refs),
+                "dry_run": dry_run,
+            }
+            if dry_run:
+                return summary
+            now = _now()
+            try:
+                self.db.executemany("INSERT OR IGNORE INTO deleted_refs VALUES (?,?)", [(r, now) for r in refs])
+                for table in ("sessions", "key_usage", "feeds"):
+                    self.db.execute(f"DELETE FROM {table} WHERE key_hash IN ({marks})", family)
+                self.db.execute(f"DELETE FROM key_rotations WHERE old_hash IN ({marks}) OR new_hash IN ({marks})",
+                                (*family, *family))
+                self.db.execute(f"UPDATE vault SET deleted_at=COALESCE(deleted_at, ?), blob=NULL, owner=? "
+                                f"WHERE owner IN ({marks})", (now, DELETED, *family))
+                self.db.execute(f"UPDATE api_keys SET customer='', provider_ref=NULL, prefix=?, last_used=NULL, "
+                                f"status=?, revoked_at=COALESCE(revoked_at, ?) WHERE key_hash IN ({marks})",
+                                (KEY_PREFIX, DELETED, now, *family))
+                self.db.commit()
+            except sqlite3.Error:
+                self.db.rollback()
+                raise
+            blobs = {r["blob"] for r in recordings if r["blob"]}
+            shared = {b for b in blobs if self.db.execute("SELECT 1 FROM vault WHERE blob=?", (b,)).fetchone()}
+            try:
+                self.db.execute("PRAGMA wal_checkpoint(TRUNCATE)")  # move the overwritten pages out of the WAL
+            except sqlite3.Error:
+                pass
+        for h in family:
+            self._touched.pop(h, None)
+        for b in blobs - shared:
+            self.delete_blob(b)
+        return summary
+
     # -- usage: the ISO weeks a key was used in and the day it was last used ----------------------
 
     def touch_key(self, key_hash: str, now: datetime | None = None) -> None:
@@ -912,14 +1045,14 @@ class Store:
         """Per plan name: keys issued, keys current, current keys ever used (in at least one ISO week),
         keys used in the last 7 and 30 days, keys used in two or more ISO weeks, current keys holding at
         least one vault recording, and vault recordings. A replaced key is counted once, as the key that
-        replaced it (its weeks and its vault move to that key)."""
+        replaced it (its weeks and its vault move to that key). Keys deleted on request are not counted."""
         today = (now or datetime.now(timezone.utc)).date()
         since7, since30 = (today - timedelta(days=6)).isoformat(), (today - timedelta(days=29)).isoformat()
         with self._lock:
             keys = self.db.execute(
                 "SELECT plan, status, last_used, (SELECT COUNT(*) FROM key_usage u WHERE u.key_hash = k.key_hash) "
                 "AS weeks, EXISTS (SELECT 1 FROM vault v WHERE v.owner = k.key_hash) AS has_vault "
-                "FROM api_keys k WHERE status != 'replaced'").fetchall()
+                "FROM api_keys k WHERE status NOT IN ('replaced', ?)", (DELETED,)).fetchall()
             vaults = self.db.execute("SELECT k.plan AS plan, COUNT(*) AS n FROM vault v JOIN api_keys k "
                                      "ON v.owner = k.key_hash GROUP BY k.plan").fetchall()
         out: dict[str, dict[str, Any]] = {}
@@ -2259,6 +2392,42 @@ def make_handler(store: Store, api_key: str | None = None, billing: dict[str, An
             _log(f"admin: {n} key(s) revoked ({target[:12]})")
             self._json(200, {"ok": True, "revoked": n})
 
+        def _admin_delete_key(self) -> None:
+            """Delete a key record on request (Store.delete_key_records). The answer and the log carry
+            counts only, never the customer."""
+            if not self._need_admin():
+                return
+            body = self._admin_object()
+            if body is None:
+                return
+            token, key_hash, customer = body.get("token"), body.get("key_hash"), body.get("customer")
+            dry_run = body.get("dry_run", False)
+            given = [v for v in (token, key_hash, customer) if v is not None]
+            ok = (len(given) == 1 and isinstance(given[0], str) and given[0].strip() and len(given[0]) <= 200
+                  and isinstance(dry_run, bool))
+            if ok and key_hash is not None:
+                ok = re.fullmatch(r"[0-9a-f]{8,64}", key_hash) is not None
+            if ok and token is not None:
+                ok = re.fullmatch(r"[0-9a-f]{8,64}", token.strip()) is None  # a raw key never acts as a prefix
+            if not ok:
+                self._json(400, {"error": "pass one of token (the raw key), key_hash (8-64 lowercase hex "
+                                          "characters) or customer (the exact email address or name), and "
+                                          "optionally dry_run (true or false)"})
+                return
+            try:
+                summary = store.delete_key_records(token=token if token is not None else key_hash,
+                                                   customer=customer, dry_run=dry_run)
+            except LookupError as exc:
+                self._json(404, {"error": str(exc)})
+                return
+            except ValueError as exc:
+                self._json(409, {"error": str(exc)})
+                return
+            if not dry_run:
+                _log("admin: key record deleted on request (" + ", ".join(
+                    f"{k}={v}" for k, v in summary.items() if k != "dry_run") + ")")
+            self._json(200, {"ok": True, **summary})
+
         def _sample_run(self, red) -> dict[str, Any] | None:
             """The run /sample shows: the configured one if it is open and its study public, else the first
             open run of a public study, preferring one where harm was observed."""
@@ -2322,6 +2491,8 @@ def make_handler(store: Store, api_key: str | None = None, billing: dict[str, An
                 self._admin_issue_key()
             elif path == "/admin/keys/revoke":
                 self._admin_revoke_key()
+            elif path == "/admin/keys/delete":
+                self._admin_delete_key()
             elif path == "/private/vault":
                 self._vault_upload()
             else:
