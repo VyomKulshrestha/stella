@@ -160,6 +160,14 @@ def fulfill(store, event: FulfillmentEvent, provider: str, derive_secret: str) -
     """Apply a parsed event to the store. Returns a small outcome dict (for logging and the webhook
     response) -- never the raw key, so it is not echoed back over the webhook channel."""
     if event.action == "issue":
+        # An issue event without its own checkout id is a renewal (Polar: order.paid for the next period
+        # carries the subscription id and no checkout id) or a replay. If the subscription already holds
+        # an active key, that key stays the only one: minting a second key from the subscription id would
+        # leave a key that /claim?ref=<subscription id> shows and that key replacement does not rotate.
+        renewal = not event.claim_ref or event.claim_ref == event.provider_ref
+        if renewal and store.active_keys_for_ref(provider, event.provider_ref):
+            return {"action": "issue", "ref": event.provider_ref, "issued": False,
+                    "note": "the subscription already has an active key"}
         raw = derive_key(derive_secret, event.claim_ref or event.provider_ref)
         store.issue_key(event.customer or "self-serve", plan=event.plan, provider=provider,
                         provider_ref=event.provider_ref, raw=raw)

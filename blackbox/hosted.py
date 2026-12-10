@@ -799,13 +799,25 @@ class Store:
                 + match, args).fetchall()
         return [dict(r) for r in rows]
 
+    def active_keys_for_ref(self, provider: str, provider_ref: str) -> list[str]:
+        """Hashes of the active keys a Merchant-of-Record order or subscription holds."""
+        with self._lock:
+            rows = self.db.execute("SELECT key_hash FROM api_keys WHERE status='active' AND provider=? AND provider_ref=?",
+                                   (provider, provider_ref)).fetchall()
+        return [r["key_hash"] for r in rows]
+
     def replace_key(self, old_hash: str, new_raw: str, by: str = "subscriber", session_token: str | None = None,
                     per_day: int | None = KEY_REPLACEMENTS_PER_DAY) -> dict[str, Any] | None:
         """Replace an active key with `new_raw` in one transaction: the old key is marked replaced
         (rejected exactly like a revoked one), the new key inherits its customer, plan, provider and
         provider ref (so a later cancel revokes it), the vault moves to it, the caller's session is
         signed over and every other session of the old key ends. Returns None if the old key is not
-        active; raises KeyReplaceLimit past `per_day` replacements of one key's lineage in 24 hours."""
+        active; raises KeyReplaceLimit past `per_day` replacements of one key's lineage in 24 hours.
+
+        A self-serve subscription holds one key. A store from before renewals were fixed can hold a
+        second active key for the same subscription (minted by a renewal payment); that one is revoked
+        here too, so the new key is the subscription's only one. Invoice keys are left alone: the
+        publisher may issue several under one order ref on purpose."""
         new_hash = _hash_key(new_raw)
         with self._lock:
             row = self.db.execute("SELECT * FROM api_keys WHERE key_hash=? AND status='active'", (old_hash,)).fetchone()
@@ -829,6 +841,15 @@ class Store:
                 self.db.execute("UPDATE api_keys SET status='replaced', revoked_at=? WHERE key_hash=?", (now, old_hash))
                 self.db.execute("INSERT INTO key_rotations VALUES (?,?,?,?,?)", (old_hash, new_hash, lineage, now, by))
                 self.db.execute("UPDATE vault SET owner=? WHERE owner=?", (new_hash, old_hash))
+                if row["provider"] != "invoice" and row["provider_ref"]:
+                    twins = [r["key_hash"] for r in self.db.execute(
+                        "SELECT key_hash FROM api_keys WHERE status='active' AND provider=? AND provider_ref=? "
+                        "AND key_hash != ?", (row["provider"], row["provider_ref"], new_hash))]
+                    for twin in twins:
+                        self.db.execute("UPDATE api_keys SET status='revoked', revoked_at=? WHERE key_hash=?",
+                                        (now, twin))
+                        self.db.execute("UPDATE vault SET owner=? WHERE owner=?", (new_hash, twin))
+                        self.db.execute("DELETE FROM sessions WHERE key_hash=?", (twin,))
                 if session_token:
                     self.db.execute("UPDATE sessions SET key_hash=? WHERE token_hash=?",
                                     (new_hash, _hash_key(session_token)))

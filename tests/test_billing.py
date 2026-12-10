@@ -215,6 +215,58 @@ def test_polar_webhook_mint_claim_revoke(tmp_path):
     store.close()
 
 
+def test_polar_renewal_keeps_one_key_per_subscription(tmp_path):
+    from blackbox.billing import FulfillmentEvent, PolarAdapter, derive_key, fulfill
+
+    store = Store(tmp_path / "b.db")
+    d = "derive-secret-test"
+    first = FulfillmentEvent("issue", "sub_9", "b@x.com", "Stella Pro", claim_ref="chk_1")
+    # Polar's renewal: order.paid for the next period, with the subscription id and no checkout id
+    renewal = PolarAdapter().parse({"type": "order.paid", "data": {
+        "id": "ord_2", "subscription_id": "sub_9", "customer": {"email": "b@x.com"}, "product": {"name": "Stella Pro"}}})
+    assert renewal.provider_ref == "sub_9" and renewal.claim_ref == "sub_9" and renewal.plan == "Stella Pro"
+    assert fulfill(store, first, "polar", d)["action"] == "issue"
+    key = derive_key(d, "chk_1")
+    for _ in range(3):                                   # three renewals and a replay of the first payment
+        out = fulfill(store, renewal, "polar", d)
+        assert out["issued"] is False
+    fulfill(store, first, "polar", d)
+    assert [r["key_hash"] for r in store.list_keys()] == [_hash_key(key)]
+    assert store.check_key(derive_key(d, "sub_9")) is None   # no key derived from the subscription id
+
+    # after a replacement the renewal still issues nothing, and cancelling revokes the current key
+    new = "stella_sk_replacement"
+    store.replace_key(_hash_key(key), new, "subscriber")
+    assert fulfill(store, renewal, "polar", d)["issued"] is False
+    assert store.active_keys_for_ref("polar", "sub_9") == [_hash_key(new)]
+    assert fulfill(store, FulfillmentEvent("revoke", "sub_9"), "polar", d)["revoked"] == 1
+    assert store.check_key(new) is None and store.active_keys_for_ref("polar", "sub_9") == []
+
+    # a renewal for a subscription with no key on this server (first payment lost) still mints one
+    assert fulfill(store, FulfillmentEvent("issue", "sub_x", "c@x.com", "Stella Pro", claim_ref="sub_x"), "polar", d)
+    assert store.check_key(derive_key(d, "sub_x")) is not None
+    store.close()
+
+
+def test_replacement_and_cancel_cover_a_second_key_from_an_old_renewal(tmp_path):
+    # a store from before the renewal fix can hold two active keys for one subscription
+    store = Store(tmp_path / "b.db")
+    first = store.issue_key("b@x.com", provider="polar", provider_ref="sub_9", raw="stella_sk_from_checkout")
+    twin = store.issue_key("b@x.com", provider="polar", provider_ref="sub_9", raw="stella_sk_from_renewal")
+    invoice = [store.issue_key(f"team{i}", provider="invoice", provider_ref="PO-17") for i in range(2)]
+    token = store.create_session(_hash_key(twin))
+    store.replace_key(_hash_key(first), "stella_sk_new", "subscriber")
+    assert store.check_key(first) is None and store.check_key(twin) is None
+    assert store.session_key(token) is None
+    assert store.active_keys_for_ref("polar", "sub_9") == [_hash_key("stella_sk_new")]
+    # invoice keys sharing an order ref are separate seats: replacing one leaves the other
+    store.replace_key(_hash_key(invoice[0]), "stella_sk_inv_new", "admin", per_day=None)
+    assert store.check_key(invoice[1]) is not None
+    # cancelling by the order ref revokes every key it holds
+    assert store.revoke_key("PO-17") == 2
+    store.close()
+
+
 def test_webhook_fulfillment_error_is_retryable(tmp_path):
     # if applying the event throws, return a 5xx so the MoR redelivers (a 2xx would be read as
     # success and the mint/revoke would be silently dropped).
