@@ -2570,7 +2570,7 @@ def make_handler(store: Store, api_key: str | None = None, billing: dict[str, An
             except Exception as exc:
                 # return a retryable error so the Merchant of Record redelivers -- a 2xx would
                 # be read as success and never retried, silently dropping the mint/revoke.
-                _log(f"webhook {provider}: {event.action} ref={event.provider_ref} FAILED: {exc!r}")
+                _log(f"webhook {provider}: {event.action} ref={event.provider_ref} FAILED: {type(exc).__name__}")
                 self._json(503, {"error": "fulfillment failed; please retry"})
                 return
             _log(f"webhook {provider}: {result}")
@@ -2746,7 +2746,16 @@ def make_handler(store: Store, api_key: str | None = None, billing: dict[str, An
             self._json(200, {"ok": True, "id": record["id"], "page": f"{self._base()}/v/{record['id']}",
                              "record": {k: v for k, v in stored.items() if k != "owner"}})
 
-        def log_message(self, *a):  # quiet
+        # No access log and no error log: http.server's versions print the client address and the request
+        # line (with its query string, which can carry a checkout id). Each is silenced on its own, so a
+        # change to how one of them is routed cannot bring the address back.
+        def log_message(self, *a):
+            return
+
+        def log_request(self, *a):
+            return
+
+        def log_error(self, *a):
             return
 
     return Handler
@@ -2796,9 +2805,22 @@ class RetentionSweeper:
 
 
 class StellaServer(ThreadingHTTPServer):
-    """The HTTP server, with the retention timer."""
+    """The HTTP server, with the retention timer and an error handler that prints no client address."""
 
     sweeper: RetentionSweeper | None = None
+
+    def handle_error(self, request, client_address) -> None:
+        """socketserver's default prints the peer address and a traceback. Print one line instead: the
+        exception type and where it was raised; never the address, the request line or the exception's
+        message, which could carry a key, a session token, an email address or a query string."""
+        exc = sys.exc_info()[1]
+        if isinstance(exc, (ConnectionError, TimeoutError)):
+            return  # the client went away mid-response
+        tb = exc.__traceback__ if exc is not None else None
+        while tb is not None and tb.tb_next is not None:
+            tb = tb.tb_next
+        where = f" at {Path(tb.tb_frame.f_code.co_filename).name}:{tb.tb_lineno}" if tb is not None else ""
+        _log(f"request failed: {type(exc).__name__ if exc is not None else 'error'}{where}")
 
     def server_close(self) -> None:
         if self.sweeper is not None:
