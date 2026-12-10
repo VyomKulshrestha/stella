@@ -835,7 +835,7 @@ def _leaderboard_html(board: dict[str, Any], studies: list[dict[str, Any]] | Non
                 latest[s_["name"]] = s_
         items = "".join(
             f"<li><a href='{esc(base)}/studies/{esc(n)}'>{esc(n)}</a>"
-            + (f"<span class=note>{count[n]} runs of this study</span>" if count[n] > 1 else "")
+            + (f"<span class=note>{count[n]} studies under this name</span>" if count[n] > 1 else "")
             + f"<span class=d>{esc(_fmt_stamp(s_['created_at']))} &middot; {esc(str(s_.get('scored_runs') or 0))} scored runs</span></li>"
             for n, s_ in sorted(latest.items(), key=lambda kv: str(kv[1]["created_at"]), reverse=True)
         )

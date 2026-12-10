@@ -146,6 +146,6 @@ def test_board_page_collapses_duplicate_study_names():
                {"name": "dup", "created_at": "20261029T120000Z", "scored_runs": 130},
                {"name": "solo", "created_at": "20261101T000000Z", "scored_runs": 5}]
     page = _leaderboard_html({"study": None, "rows": []}, studies, "")
-    assert page.count("/studies/dup'") == 1 and "2 runs of this study" in page
+    assert page.count("/studies/dup'") == 1 and "2 studies under this name" in page
     assert "130 scored runs" in page and "100 scored runs" not in page
-    assert page.count("runs of this study") == 1
+    assert page.count("studies under this name") == 1
