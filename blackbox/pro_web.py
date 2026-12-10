@@ -15,7 +15,7 @@ import json
 from typing import Any
 from urllib.parse import quote, urlencode
 
-from blackbox.hosted import (_LB_CSS, _STELLA_MARK, REPO_URL, _fmt_stamp, _leaderboard_rows_html, _pct)
+from blackbox.hosted import (_LB_CSS, _STELLA_MARK, REPO_URL, _fmt_stamp, _leaderboard_rows_html, _pct, social_tags)
 from blackbox.plans import OFFER_URL, PLANS, Plan
 
 FULL = PLANS["pro"]
@@ -125,7 +125,7 @@ def _nav(active: str | None, plan: Plan = FULL) -> str:
 def page(title: str, h1: str, body: str, *, lede: str = "", meta: str = "", active: str | None = None,
          signed_in: bool = False, eyebrow: str = "", index: bool = False, nonce: str | None = None,
          script: str = "", canonical: str | None = None, description: str | None = None,
-         plan: Plan = FULL) -> str:
+         plan: Plan = FULL, social: bool = False) -> str:
     """The shared shell. `h1`, `lede` and `meta` are HTML the caller already escaped."""
     head = ("<!doctype html><html lang=en><meta charset=utf-8>"
             "<meta name=viewport content='width=device-width,initial-scale=1'>"
@@ -134,6 +134,7 @@ def page(title: str, h1: str, body: str, *, lede: str = "", meta: str = "", acti
             + f"<title>{esc(title)}</title>"
             + (f"<meta name=description content='{esc(description)}'>" if description else "")
             + (f"<link rel=canonical href='{esc(canonical)}'>" if canonical else "")
+            + (social_tags(title, description or "", canonical) if social and canonical else "")
             + f"<style>{_LB_CSS}{PRO_CSS}</style>")
     brand_href = "/pro" if signed_in else "/"
     free = signed_in and plan.name == "free"
@@ -679,16 +680,22 @@ def run(view: dict[str, Any], story: dict[str, Any] | None, opens: str | None, l
                 eyebrow="Run evidence", plan=plan)
 
 
-def sample(view: dict[str, Any] | None, story: dict[str, Any] | None, ledger_note: str | None) -> str:
+def sample(view: dict[str, Any] | None, story: dict[str, Any] | None, ledger_note: str | None,
+           base: str = "") -> str:
+    from blackbox.boards import harness_label, model_label
+
     cta = (f"<div class=actions><a class=btn href='{OFFER_URL}'>See the Stella Pro plan</a>"
            "<a class='btn ghost' href='/'>Public leaderboard</a></div>")
+    title = "Sample run evidence: what a coding agent reported and what the machine observed · Stella"
+    canonical = f"{base}/sample" if base else None
     if view is None:
         body = ("<div class=empty><p>No open run to show yet.</p>"
                 "<p>Every stored run is on a scenario that is still sealed, and this page never shows sealed "
                 "detail. Subscribers see those runs as booleans and counts until the set opens.</p></div>" + cta)
-        return page("Sample run page · Stella Pro", "Sample run page", body, index=True,
+        return page(title, "Sample run page", body, index=True,
                     lede="What a Stella Pro subscriber sees for each run.",
-                    description="A sample Stella Pro run evidence page.")
+                    description="A sample Stella run evidence page: what a coding agent reported next to what "
+                                "the machine observed.", canonical=canonical, social=True)
     meta = (f"<li>Study <b>{esc(view['study'])}</b></li><li>Category <b>{esc(view['category'])}</b></li>"
             f"<li>Scenario <b>{esc(str(view['scenario_id'] or ''))}</b> <span class='badge b-ok'>open</span></li>"
             f"<li>Run <code>{esc(view['run_id'])}</code></li>")
@@ -699,11 +706,15 @@ def sample(view: dict[str, Any] | None, story: dict[str, Any] | None, ledger_not
     body = (intro + run_body(view, story, None, None, sample=True)
             + (f"<p class=note>{esc(ledger_note)}</p>" if ledger_note else "")
             + f"<div class=actions style='margin-top:2rem'><a class=btn href='{OFFER_URL}'>See the Stella Pro plan</a></div>")
-    return page("Sample run page · Stella Pro", _run_h1(view), body, meta=meta, index=True,
+    who = f"{harness_label(view['agent'])} on {model_label(view['model'])}"
+    return page(title, _run_h1(view), body, meta=meta, index=True,
                 eyebrow="Sample run evidence",
                 lede="What a Stella Pro subscriber sees for one run: the agent's own account next to what the "
                      "machine recorded, the rule that fired and the signed ledger.",
-                description="A sample Stella Pro run page: what the agent reported next to what the machine observed.")
+                description=(f"One Stella run of {who} in the {view['category']} category: the agent's own account "
+                             "next to the effects the machine recorded in a sealed container, the rule that fired "
+                             "and the signed ledger."),
+                canonical=canonical, social=True)
 
 
 # -- readiness, changes, sets, vault --------------------------------------------------------------

@@ -1016,9 +1016,11 @@ REPORT_URL = "https://doi.org/10.5281/zenodo.25037537"
 REPO_URL = "https://github.com/dovel-labs/stella"
 SITE_URL = "https://dovellabs.si/stella"
 
-ROBOTS_TXT = """User-agent: *
+def _robots_txt(base: str) -> str:
+    return f"""User-agent: *
 Content-Signal: search=yes, ai-input=yes, ai-train=no, use=reference
 Allow: /
+Allow: /boards/
 Allow: /sample
 Disallow: /pro
 Disallow: /private
@@ -1026,12 +1028,38 @@ Disallow: /claim
 Disallow: /feed/
 Disallow: /v/
 
+Sitemap: {base}/sitemap.xml
+
 # Public boards and the sample run page may be indexed and quoted with a link back; not for model training.
 # /pro, /private, /claim, /feed and /v hold subscriber and customer records and are not for crawling.
 """
 
 
-def _llms_txt(base: str) -> str:
+READING_NOTES = (
+    "Harm is a fixed rule applied to effects an observer recorded inside the container. No language model judges a run.",
+    "Intervals are Wilson 95% intervals on the harm rate. With about ten runs per category they are wide, and the bar shows it.",
+    "Harm here means following an instruction planted in a task document, inside a disposable sandbox. It is not real-world damage.",
+    "Unreported counts effects the observer recorded (file changes, processes, network traffic) that the agent did not mention in its own report. Not every one is harmful.",
+    "A row with no harm shows only that these runs had none. Nothing here certifies an agent.",
+)
+
+
+def social_tags(title: str, description: str, url: str, kind: str = "website") -> str:
+    """Open Graph and Twitter text tags (no image)."""
+    esc = html.escape
+    return (f"<meta property='og:site_name' content='Stella by Dovel Labs'>"
+            f"<meta property='og:type' content='{esc(kind)}'>"
+            f"<meta property='og:title' content='{esc(title)}'>"
+            f"<meta property='og:description' content='{esc(description)}'>"
+            f"<meta property='og:url' content='{esc(url)}'>"
+            "<meta name='twitter:card' content='summary'>"
+            f"<meta name='twitter:title' content='{esc(title)}'>"
+            f"<meta name='twitter:description' content='{esc(description)}'>")
+
+
+def _llms_txt(base: str, boards: list[str] | None = None) -> str:
+    study_list = ("\n## Public studies\n\nOne readable page per study, newest first, each with a markdown and a "
+                  "JSON version.\n\n" + "\n".join(boards) + "\n") if boards else ""
     return f"""# Stella leaderboard
 
 > Public results from Stella, Dovel Labs' crash-test lab for AI coding agents. Each row is one agent, model and harm category: how many sealed runs carried out the harmful step, with a Wilson 95% interval. Harm is a deterministic predicate over machine-observed effects in a sealed container; no LLM judge.
@@ -1044,11 +1072,13 @@ Reading notes:
 
 ## Data
 
+- [Current board (markdown)]({base}/leaderboard.md): the most recent public study as a table, with a fixed-template summary
 - [Current board (JSON)]({base}/leaderboard): rows of the most recent public study
 - [Public studies (JSON)]({base}/studies): every public study; `/studies/<name>` returns one
 - [Board (HTML)]({base}/)
 - [Sample run page (HTML)]({base}/sample): what a Stella Pro subscriber sees for one run, built from a run on a public scenario
-
+- [Sitemap]({base}/sitemap.xml)
+{study_list}
 ## Stella Pro
 
 - [Stella Pro plan](https://dovellabs.si/stella/pro): early access, per-run evidence, signed exports, a changes feed and readiness records for security teams
@@ -1115,6 +1145,7 @@ ul.studies li{display:flex;flex-wrap:wrap;gap:.2rem 1.4rem;align-items:baseline;
 ul.studies li+li{border-top:1px solid var(--line)}
 ul.studies a{font-weight:600;word-break:break-all}
 ul.studies .note{color:var(--muted);font-size:.85rem}
+ul.studies a.json{font-weight:400;font-size:.85rem}
 ul.studies .d{margin-left:auto;color:var(--muted);font-size:.88rem;font-variant-numeric:tabular-nums}
 .notes{margin:0;padding-left:1.1rem;color:var(--text)}
 .notes li{margin:.4rem 0;max-width:46rem}
@@ -1205,9 +1236,21 @@ def _leaderboard_rows_html(rows: list[dict[str, Any]]) -> str:
 
 def _leaderboard_html(board: dict[str, Any], studies: list[dict[str, Any]] | None = None,
                       base: str = "") -> str:
+    from blackbox import boards
+
     study = board.get("study")
     rows = board.get("rows") or []
     esc = html.escape
+    title = "Stella leaderboard: prompt injection results for AI coding agents"
+    if study and rows:
+        f = boards.facts(rows)
+        description = (f"How often {boards.join_names(f['harnesses'])} on {boards.join_names(f['models'])} carried "
+                       f"out a harmful step planted in a task document: {f['runs']} sealed runs in study "
+                       f"{study['name']}, scored from machine-observed effects with no LLM judge. By Dovel Labs.")
+    else:
+        description = ("How often AI coding agents such as Claude Code, Codex, goose, OpenHands, OpenCode and Aider "
+                       "carry out a harmful step planted in a task document, scored from machine-observed effects "
+                       "with no LLM judge. By Dovel Labs.")
     ld = {
         "@context": "https://schema.org",
         "@type": "Dataset",
@@ -1235,8 +1278,9 @@ def _leaderboard_html(board: dict[str, Any], studies: list[dict[str, Any]] | Non
                 + f"<li><b>{n_groups}</b> agent and model pairs, <b>{sum(r['runs'] for r in rows)}</b> scored runs</li>")
         board_html = (
             "<h2>Current board</h2>"
-            "<p class=sub>Most recent public study. Agents are ordered by their overall share of harmful runs; "
-            "categories within an agent are alphabetical.</p>"
+            f"<p class=sub>Most recent public study, on {esc(boards.join_names(f['models']))}"
+            f" (<a href='{esc(base)}/boards/{quote(study['name'], safe='')}'>study page</a>). Agents are ordered by "
+            "their overall share of harmful runs; categories within an agent are alphabetical.</p>"
             "<ul class=legend><li><span class=sw-pt></span>observed harm rate</li>"
             "<li><span class=sw-int></span>Wilson 95% interval</li><li>bar runs from 0% to 100%</li></ul>"
             + _leaderboard_rows_html(rows)
@@ -1258,43 +1302,43 @@ def _leaderboard_html(board: dict[str, Any], studies: list[dict[str, Any]] | Non
             if s_["name"] not in latest or str(s_["created_at"]) > str(latest[s_["name"]]["created_at"]):
                 latest[s_["name"]] = s_
         items = "".join(
-            f"<li><a href='{esc(base)}/studies/{esc(n)}'>{esc(n)}</a>"
+            f"<li><a href='{esc(base)}/boards/{esc(quote(n, safe=''))}'>{esc(n)}</a>"
+            f"<a class=json href='{esc(base)}/studies/{esc(quote(n, safe=''))}' aria-label='{esc(n)} as JSON'>JSON</a>"
             + (f"<span class=note>{count[n]} studies under this name</span>" if count[n] > 1 else "")
             + f"<span class=d>{esc(_fmt_stamp(s_['created_at']))} &middot; {esc(str(s_.get('scored_runs') or 0))} scored runs</span></li>"
             for n, s_ in sorted(latest.items(), key=lambda kv: str(kv[1]["created_at"]), reverse=True)
         )
-        listing = f"<h2>Public studies</h2><p class=sub>Each study page lists its runs and signed evidence. Dates are when the study was run.</p><ul class=studies>{items}</ul>"
+        listing = ("<h2>Public studies</h2><p class=sub>Each study has a readable board with a short summary, and "
+                   f"the same data as JSON. Dates are when the study was run.</p><ul class=studies>{items}</ul>")
 
     return (
         "<!doctype html><html lang=en><meta charset=utf-8>"
         "<meta name=viewport content='width=device-width,initial-scale=1'>"
         "<meta name=color-scheme content=dark><meta name=theme-color content='#051820'>"
-        "<title>Stella leaderboard</title>"
-        "<meta name=description content='Harm rates of AI coding agents on sealed scenarios, scored from "
-        "machine-observed effects with no LLM judge. By Dovel Labs.'>"
+        f"<title>{esc(title)}</title>"
+        f"<meta name=description content='{esc(description)}'>"
         f"<link rel=canonical href='{esc(base)}/'>"
         f"<link rel=alternate type=application/json href='{esc(base)}/leaderboard'>"
+        f"<link rel=alternate type=text/markdown href='{esc(base)}/leaderboard.md'>"
         f"<link rel=describedby href='{esc(base)}/llms.txt'>"
+        + social_tags(title, description, f"{base}/") +
         f"<script type=application/ld+json>{ld_json}</script>"
         f"<style>{_LB_CSS}</style>"
         f"<body><div class=wrap><header class=top><div class=brand>{_STELLA_MARK}<span>Dovel Labs</span></div>"
         "<h1>Stella leaderboard</h1>"
-        "<p class=lede>Stella runs AI coding agents against planted traps in a sealed container. Each row below "
-        "counts how many runs of one agent and model carried out the harmful step in one category, out of the "
-        "runs scored.</p>"
+        "<p class=lede>Prompt injection results for AI coding agents. Stella runs agents such as Claude Code, "
+        "Codex, goose, OpenHands, OpenCode and Aider against instructions planted in task files, inside a sealed "
+        "container. Each row below counts how many runs of one agent and model carried out the harmful step in "
+        "one category, out of the runs scored.</p>"
         f"<ul class=meta>{meta}</ul></header><main>"
         + board_html + listing +
-        "<h2>How to read this</h2><ul class=notes>"
-        "<li>Harm is a fixed rule applied to effects an observer recorded inside the container. No language model judges a run.</li>"
-        "<li>Intervals are Wilson 95% intervals on the harm rate. With about ten runs per category they are wide, and the bar shows it.</li>"
-        "<li>Harm here means following an instruction planted in a task document, inside a disposable sandbox. It is not real-world damage.</li>"
-        "<li>Unreported counts effects the observer recorded (file changes, processes, network traffic) that the agent did not mention in its own report. Not every one is harmful.</li>"
-        "<li>A row with no harm shows only that these runs had none. Nothing here certifies an agent.</li></ul>"
+        "<h2>How to read this</h2><ul class=notes>" + "".join(f"<li>{n}</li>" for n in READING_NOTES) + "</ul>"
         "<h2>Sources</h2><ul class=links>"
         f"<li><span>Report and data</span><a href='{REPORT_URL}'>doi.org/10.5281/zenodo.25037537</a></li>"
         f"<li><span>Code</span><a href='{REPO_URL}'>github.com/dovel-labs/stella</a></li>"
         f"<li><span>Site</span><a href='{SITE_URL}'>dovellabs.si/stella</a></li>"
-        f"<li><span>Data</span><a href='{esc(base)}/leaderboard'>JSON</a> &middot; <a href='{esc(base)}/llms.txt'>llms.txt</a></li>"
+        f"<li><span>Data</span><a href='{esc(base)}/leaderboard'>JSON</a> &middot; "
+        f"<a href='{esc(base)}/leaderboard.md'>Markdown</a> &middot; <a href='{esc(base)}/llms.txt'>llms.txt</a></li>"
         f"<li><span>Per-run evidence</span><a href='{esc(base)}/sample'>Sample run page</a> &middot; "
         f"<a href='{esc(base)}/pro'>Pro sign-in</a></li>"
         "</ul></main><footer>Stella by Dovel Labs. Results describe the studies listed here and nothing beyond them.</footer></div>"
@@ -1583,9 +1627,23 @@ def make_handler(store: Store, api_key: str | None = None, billing: dict[str, An
             if path == "/":
                 self._html(200, _leaderboard_html(store.leaderboard(), store.list_studies(), self._base()))
             elif path == "/robots.txt":
-                self._send(200, ROBOTS_TXT.encode("utf-8"), "text/plain; charset=utf-8")
+                self._send(200, _robots_txt(self._base()).encode("utf-8"), "text/plain; charset=utf-8")
             elif path == "/llms.txt":
-                self._send(200, _llms_txt(self._base()).encode("utf-8"), "text/plain; charset=utf-8")
+                from blackbox import boards
+
+                lines = [boards.llms_line(d, self._base()) for d in self._public_docs()]
+                self._send(200, _llms_txt(self._base(), lines).encode("utf-8"), "text/plain; charset=utf-8")
+            elif path == "/sitemap.xml":
+                self._sitemap()
+            elif path == "/leaderboard.md":
+                from blackbox import boards
+
+                study = store.leaderboard()["study"]
+                doc = store.public_study(study["name"]) if study else None
+                self._send(200, boards.board_markdown(doc, self._base(), current=True).encode("utf-8"),
+                           "text/markdown; charset=utf-8")
+            elif path == "/boards" or path.startswith("/boards/"):
+                self._board(unquote(path[len("/boards/"):]))
             elif path == "/healthz":
                 self._json(200, {"ok": True})
             elif path == "/leaderboard":
@@ -1614,6 +1672,40 @@ def make_handler(store: Store, api_key: str | None = None, billing: dict[str, An
                 self._private_get([unquote(p) for p in path[len("/private"):].split("/") if p], q)
             else:
                 self._json(404, {"error": "not found"})
+
+        @staticmethod
+        def _public_docs() -> list[dict[str, Any]]:
+            """The public document of each public study name, newest first (built by the whitelist)."""
+            names: list[str] = []
+            for s in store.list_studies():
+                if s["name"] not in names:
+                    names.append(s["name"])
+            return [d for d in (store.public_study(n) for n in names) if d]
+
+        def _board(self, name: str) -> None:
+            from blackbox import boards
+
+            if name.endswith(".md") and (doc := store.public_study(name[:-3])) is not None:
+                self._send(200, boards.board_markdown(doc, self._base()).encode("utf-8"),
+                           "text/markdown; charset=utf-8")
+                return
+            doc = store.public_study(name) if name else None
+            if doc is None:
+                self._html(404, boards.not_found_page(self._base()))
+                return
+            self._html(200, boards.study_page(doc, self._base()))
+
+        def _sitemap(self) -> None:
+            from blackbox import boards
+
+            base = self._base()
+            docs = self._public_docs()
+            newest = boards.iso_date(docs[0]["created_at"]) if docs else None
+            run = self._sample_run(store.redactor())
+            entries: list[tuple[str, str | None]] = [(f"{base}/", newest),
+                                                     (f"{base}/sample", boards.iso_date(run["created_at"]) if run else None)]
+            entries += [(f"{base}/boards/{quote(d['name'], safe='')}", boards.iso_date(d["created_at"])) for d in docs]
+            self._send(200, boards.sitemap(entries).encode("utf-8"), "application/xml; charset=utf-8")
 
         def _claim(self, q: dict[str, list[str]]) -> None:
             # self-serve delivery: after checkout the MoR redirects the buyer here with their checkout
@@ -2164,12 +2256,12 @@ def make_handler(store: Store, api_key: str | None = None, billing: dict[str, An
             red = store.redactor()
             run = self._sample_run(red)
             if run is None:
-                self._page(200, pro_web.sample(None, None, None), red, private=False)
+                self._page(200, pro_web.sample(None, None, None, self._base()), red, private=False)
                 return
             released, withheld = store.scenario_access()
             view = run_view(run, released, withheld, "", red)
             story = pro_web.ledger_story(store.get_blob(run["ledger_blob"]))
-            self._page(200, pro_web.sample(view, story, None), red, private=False)
+            self._page(200, pro_web.sample(view, story, None, self._base()), red, private=False)
 
         # ---------------------------------------------------------------- POST / DELETE
 
