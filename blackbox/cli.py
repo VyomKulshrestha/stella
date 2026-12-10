@@ -715,7 +715,37 @@ def cmd_keys(args) -> int:
         ref = f"  {r['provider']}/{r['provider_ref']}" if r["provider_ref"] else f"  {r['provider']}"
         # the 16-hex id is a clean, copyable token that `revoke-key` accepts as a prefix
         print(f"{r['key_hash'][:16]}  {r['status']:<7} {r['customer']:<28} "
-              f"plan={r['plan']:<10}{ref}  {r['created_at']}")
+              f"plan={r['plan']:<10} last used {r.get('last_used') or 'never':<10} "
+              f"active weeks {r.get('active_weeks') or 0:<3}{ref}  {r['created_at']}")
+    return 0
+
+
+def cmd_usage(args) -> int:
+    """Per plan: keys issued, keys used in the last 7 and 30 days, keys used in 2+ weeks, vault recordings."""
+    if args.url:
+        from blackbox import client
+
+        admin = client.read_key("STELLA_ADMIN_KEY", args.admin_key_file)
+        status, out = client.get_json(f"{args.url.rstrip('/')}/admin/usage", admin)
+        if status != 200:
+            print(f"error: {status} {out.get('error') if isinstance(out, dict) else out}", file=sys.stderr)
+            return 1
+    else:
+        from blackbox.hosted import Store
+
+        store = Store(args.db)
+        out = store.usage_summary()
+        store.close()
+    if not out["plans"]:
+        print("no keys issued")
+        return 0
+    print(f"as of {out['as_of']}")
+    print(f"{'plan':<24} {'access':<6} {'issued':>6} {'current':>7} {'7 days':>6} {'30 days':>7} {'2+ weeks':>8} "
+          f"{'vault':>5}")
+    for plan, r in out["plans"].items():
+        print(f"{plan[:24]:<24} {r['access']:<6} {r['keys_issued']:>6} {r['keys_current']:>7} {r['active_7d']:>6} "
+              f"{r['active_30d']:>7} {r['two_plus_weeks']:>8} {r['vault_recordings']:>5}")
+    print("Recorded per key: the ISO weeks it was used in and the day it was last used; nothing else.")
     return 0
 
 
@@ -1066,6 +1096,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--admin-key-file")
     p.add_argument("--active-only", action="store_true")
     p.set_defaults(func=cmd_keys)
+
+    p = sub.add_parser("usage", help="keys issued and used, per plan (weeks of use only; no request logs)")
+    p.add_argument("--db", default="studies.db")
+    p.add_argument("--url", help="server base URL instead of --db (admin key in $STELLA_ADMIN_KEY)")
+    p.add_argument("--admin-key-file")
+    p.set_defaults(func=cmd_usage)
 
     p = sub.add_parser("detonate", help="install and run one release (package, MCP server, editor extension or "
                                         "agent skill) sealed and write a signed verdict")

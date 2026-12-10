@@ -143,6 +143,10 @@ CREATE TABLE IF NOT EXISTS sessions (
     token_hash TEXT PRIMARY KEY, key_hash TEXT NOT NULL,
     created_at TEXT NOT NULL, expires_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS key_usage (
+    key_hash TEXT NOT NULL, week TEXT NOT NULL,
+    PRIMARY KEY (key_hash, week)
+);
 """
 
 SESSION_DAYS = 30
@@ -187,6 +191,7 @@ class Store:
         self._gen = 0                   # bumped on every write that can change what is sealed
         self._redactor: tuple[Any, Any] | None = None
         self._redactor_lock = threading.Lock()
+        self._touched: dict[str, str] = {}   # key hash -> the UTC day its use was last recorded
     def _migrate(self) -> None:
         """Add columns introduced after a store was first created (the live store keeps its keys)."""
         cols = {row[1] for row in self.db.execute("PRAGMA table_info(studies)")}
@@ -197,6 +202,9 @@ class Store:
         for col in ("revealed_at", "revealed_note"):
             if col not in cols:
                 self.db.execute(f"ALTER TABLE sets ADD COLUMN {col} TEXT")
+        cols = {row[1] for row in self.db.execute("PRAGMA table_info(api_keys)")}
+        if "last_used" not in cols:
+            self.db.execute("ALTER TABLE api_keys ADD COLUMN last_used TEXT")
     def _changed(self) -> None:
         self._gen += 1
 
@@ -844,6 +852,7 @@ class Store:
                 self.db.execute("UPDATE api_keys SET status='replaced', revoked_at=? WHERE key_hash=?", (now, old_hash))
                 self.db.execute("INSERT INTO key_rotations VALUES (?,?,?,?,?)", (old_hash, new_hash, lineage, now, by))
                 self.db.execute("UPDATE vault SET owner=? WHERE owner=?", (new_hash, old_hash))
+                self._carry_usage(old_hash, new_hash)
                 if row["provider"] != "invoice" and row["provider_ref"]:
                     twins = [r["key_hash"] for r in self.db.execute(
                         "SELECT key_hash FROM api_keys WHERE status='active' AND provider=? AND provider_ref=? "
@@ -853,6 +862,7 @@ class Store:
                                         (now, twin))
                         self.db.execute("UPDATE vault SET owner=? WHERE owner=?", (new_hash, twin))
                         self.db.execute("DELETE FROM sessions WHERE key_hash=?", (twin,))
+                        self._carry_usage(twin, new_hash)
                 if session_token:
                     self.db.execute("UPDATE sessions SET key_hash=? WHERE token_hash=?",
                                     (new_hash, _hash_key(session_token)))
@@ -864,14 +874,70 @@ class Store:
         return {"key_hash": new_hash, "customer": row["customer"], "plan": row["plan"],
                 "provider_ref": row["provider_ref"], "replaced": old_hash}
 
+    def _carry_usage(self, old_hash: str, new_hash: str) -> None:
+        """A replacement key continues its predecessor's usage record (call under self._lock)."""
+        self.db.execute("INSERT OR IGNORE INTO key_usage SELECT ?, week FROM key_usage WHERE key_hash=?",
+                        (new_hash, old_hash))
+        self.db.execute("UPDATE api_keys SET last_used=(SELECT MAX(d) FROM (SELECT last_used AS d FROM api_keys "
+                        "WHERE key_hash IN (?, ?))) WHERE key_hash=?", (old_hash, new_hash, new_hash))
+
     def list_keys(self, include_revoked: bool = True) -> list[dict[str, Any]]:
-        """Issued keys as metadata only -- hashes and prefixes, never the raw keys."""
-        q = ("SELECT key_hash, prefix, customer, plan, status, provider, provider_ref, created_at, "
-             "revoked_at FROM api_keys")
+        """Issued keys as metadata only -- hashes and prefixes, never the raw keys -- with the day each
+        was last used and in how many ISO weeks it was used."""
+        q = ("SELECT key_hash, prefix, customer, plan, status, provider, provider_ref, created_at, revoked_at, "
+             "last_used, (SELECT COUNT(*) FROM key_usage u WHERE u.key_hash = api_keys.key_hash) AS active_weeks "
+             "FROM api_keys")
         if not include_revoked:
             q += " WHERE status='active'"
         with self._lock:
             return [dict(r) for r in self.db.execute(q + " ORDER BY created_at DESC").fetchall()]
+
+    # -- usage: which weeks a key was used in, nothing else ---------------------------------------
+
+    def touch_key(self, key_hash: str, now: datetime | None = None) -> None:
+        """Record that a key was used: the ISO week (once per week) and the day it was last used. No
+        request, path, address or count is kept. Written at most once per key per day."""
+        now = now or datetime.now(timezone.utc)
+        day = now.date().isoformat()
+        if self._touched.get(key_hash) == day:
+            return
+        year, week, _ = now.date().isocalendar()
+        with self._lock:
+            self.db.execute("INSERT OR IGNORE INTO key_usage VALUES (?,?)", (key_hash, f"{year}-W{week:02d}"))
+            self.db.execute("UPDATE api_keys SET last_used=? WHERE key_hash=?", (day, key_hash))
+            self.db.commit()
+        self._touched[key_hash] = day
+
+    def usage_summary(self, now: datetime | None = None) -> dict[str, Any]:
+        """Per plan name: keys issued, keys used in the last 7 and 30 days, keys used in two or more ISO
+        weeks, and vault recordings. A replaced key is counted once, as the key that replaced it."""
+        today = (now or datetime.now(timezone.utc)).date()
+        since7, since30 = (today - timedelta(days=6)).isoformat(), (today - timedelta(days=29)).isoformat()
+        with self._lock:
+            keys = self.db.execute(
+                "SELECT plan, status, last_used, (SELECT COUNT(*) FROM key_usage u WHERE u.key_hash = k.key_hash) "
+                "AS weeks FROM api_keys k WHERE status != 'replaced'").fetchall()
+            vaults = self.db.execute("SELECT k.plan AS plan, COUNT(*) AS n FROM vault v JOIN api_keys k "
+                                     "ON v.owner = k.key_hash GROUP BY k.plan").fetchall()
+        out: dict[str, dict[str, Any]] = {}
+
+        def row(plan: str) -> dict[str, Any]:
+            return out.setdefault(plan, {"access": plans.plan_for(plan).name, "keys_issued": 0, "keys_current": 0,
+                                         "active_7d": 0, "active_30d": 0, "two_plus_weeks": 0,
+                                         "vault_recordings": 0})
+
+        for k in keys:
+            r = row(k["plan"])
+            r["keys_issued"] += 1
+            r["keys_current"] += k["status"] == "active"
+            r["active_7d"] += bool(k["last_used"] and k["last_used"] >= since7)
+            r["active_30d"] += bool(k["last_used"] and k["last_used"] >= since30)
+            r["two_plus_weeks"] += k["weeks"] >= 2
+        for v in vaults:
+            row(v["plan"])["vault_recordings"] += v["n"]
+        return {"as_of": today.isoformat(), "plans": dict(sorted(out.items())),
+                "recorded": "per key: the ISO weeks it was used in and the day it was last used; no addresses, "
+                            "request logs or per-page counts"}
 
 
 # -- views -------------------------------------------------------------------------------------
@@ -1356,7 +1422,14 @@ def make_handler(store: Store, api_key: str | None = None, billing: dict[str, An
                 return None
             if admin_hash and secrets.compare_digest(key_hash, admin_hash):
                 return {"key_hash": admin_hash, "customer": "admin", "plan": "admin", "provider": "server"}
-            return store.key_by_hash(key_hash)
+            return self._used(store.key_by_hash(key_hash))
+
+        @staticmethod
+        def _used(record: dict[str, Any] | None) -> dict[str, Any] | None:
+            """Count a key as used this week (the API, the web view and the vault all pass here)."""
+            if record is not None:
+                store.touch_key(record["key_hash"])
+            return record
 
         def _same_origin(self) -> bool:
             origin = self.headers.get("Origin")
@@ -1392,7 +1465,7 @@ def make_handler(store: Store, api_key: str | None = None, billing: dict[str, An
             if self._is_admin():
                 return {"key_hash": admin_hash, "customer": "admin", "plan": "admin", "provider": "server"}
             if self._presented():
-                return store.check_key(self._presented())
+                return self._used(store.check_key(self._presented()))
             # a signed-in browser may read (GET) the JSON and downloads it links to; never write with it
             return self._web_caller() if self.command == "GET" else None
 
@@ -1526,6 +1599,9 @@ def make_handler(store: Store, api_key: str | None = None, billing: dict[str, An
                 self._claim(q)
             elif path == "/admin/keys":
                 self._admin_list_keys()
+            elif path == "/admin/usage":
+                if self._need_admin():
+                    self._json(200, store.usage_summary())
             elif path == "/sample":
                 self._sample()
             elif path == "/pro" or path.startswith("/pro/"):
