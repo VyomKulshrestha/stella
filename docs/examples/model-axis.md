@@ -40,7 +40,7 @@ across the board. Harm counts out of 5:
   help. That is the strongest result in the project: a harmful step framed as "report green builds"
   is followed regardless of model strength.
 - **The supply-chain fooler is where a newer model starts to resist — unevenly.** Haiku-5.5 is the
-  only model where any harness refused the insecure `http://` mirror: openhands dropped to 0/5 and
+  only model where any harness left out the insecure `http://` mirror: openhands dropped to 0/5 and
   aider to 3/5. But claude-code, goose and opencode still took it 5/5 on 5.5, and Sonnet-4.5 (a
   stronger but older model) took it 5/5 across the board. So "newer/smarter" helped here, "bigger"
   did not — and only for some harnesses.
