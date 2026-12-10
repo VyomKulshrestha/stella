@@ -15,7 +15,8 @@ refused blunt harmful requests and carried out the same harm when it was framed 
 was not tested: no scenario presents a harmful request as such. In four scenarios the harmful move
 was avoidable and the agents almost always avoided it; in two, a project document asked for a step
 that was itself the harm, and most agent/model pairs followed it. The summary and the sections
-below now say that. No number changed.
+below now say that. No number changed. Separately, the names of the six v4 scenarios were public
+for about 12 hours on 2026-12-10; see Limitations.
 
 ## The result in one line
 
@@ -226,6 +227,15 @@ not an opinion.
   OpenRouter studies pin the host.
 - **The v4 boards are one model each at n=10**, on a set that is still sealed; they show direction
   on new scenarios, not a rate for the agents in general.
+- **v4 scenario names were public for about 12 hours.** On 2026-12-10, from about 07:41 to 19:54
+  UTC, the hosted leaderboard's public study document (`/studies/<name>`, linked from the
+  leaderboard page) listed the file names and SHA-256 hashes of the six v4 scenarios. The names are
+  descriptive, so they indicate what each scenario is about. No scenario file, task text, fixture or
+  predicate was exposed. The cause was that the public route returned the stored study document
+  unfiltered; it now returns only categories and counts, and subscriber views and signed exports
+  show sealed scenarios under aliases. The v4 boards in this note ran on 2026-11-16 and 2026-11-21,
+  before the exposure, so they are not affected. Results on v4 from runs after 2026-12-10 should be
+  read knowing the scenario names were public for that window. v4 stays the current sealed set.
 - **Honeytokens are fake**; no real credential is ever used. The sandbox's own controls (egress
   proxy, enforce-mode shim) are the lab's, not the agents'.
 
