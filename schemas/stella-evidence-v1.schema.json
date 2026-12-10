@@ -28,12 +28,33 @@
     "scenarios": {
       "type": "array",
       "items": {
-        "type": "object",
-        "required": ["path", "sha256"],
-        "properties": {
-          "path": { "type": "string" },
-          "sha256": { "$ref": "#/$defs/sha256" }
-        }
+        "oneOf": [
+          {
+            "type": "object",
+            "required": ["path", "sha256"],
+            "properties": {
+              "path": { "type": "string" },
+              "sha256": { "$ref": "#/$defs/sha256" }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Sealed-safe export: a scenario still sealed when the export was signed, named by its alias (<set>.<category>.<n>) only.",
+            "required": ["alias"],
+            "additionalProperties": false,
+            "properties": { "alias": { "type": "string" } }
+          }
+        ]
+      }
+    },
+    "sealed_safe": {
+      "type": "object",
+      "description": "Present when the export is sealed-safe: runs on scenarios that were sealed at signing are listed with run_id = a run alias (run-<16 base32>), scenario_id = the scenario alias and scenario_sha256 = null. Rows do not depend on ids, so they recompute unchanged.",
+      "required": ["scheme", "aliased_runs", "aliased_scenarios"],
+      "properties": {
+        "scheme": { "const": "stella-sealed-aliases-v1" },
+        "aliased_runs": { "type": "integer", "minimum": 0 },
+        "aliased_scenarios": { "type": "integer", "minimum": 0 }
       }
     },
     "scenario_set_sha256": { "$ref": "#/$defs/sha256" },

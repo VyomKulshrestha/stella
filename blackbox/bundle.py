@@ -61,7 +61,10 @@ def load_outcomes(study_dir: Path) -> list[dict[str, Any]]:
     return apply_sidecar(Path(study_dir), outcomes)
 
 
-def build_bundle(study_dir: Path, public_key=None, include_public_ledgers: bool = True) -> dict[str, Any]:
+def build_bundle(study_dir: Path, public_key=None, include_public_ledgers: bool = True,
+                 include_sealed_ledgers: bool = False) -> dict[str, Any]:
+    """`include_sealed_ledgers` also ships the ledgers of runs on sealed scenarios. Use it only for a set
+    whose files are already public (v2): the server serves a ledger only once its scenario is open."""
     study_dir, study_json = study_paths(study_dir)
     study = json.loads(study_json.read_text(encoding="utf-8"))
     runs: list[dict[str, Any]] = []
@@ -78,7 +81,8 @@ def build_bundle(study_dir: Path, public_key=None, include_public_ledgers: bool 
                       "reported_actions": None, "observed_effects": None, "checkpoints": None,
                       "verified": None, "verified_by": None, "note": "ledger not present at publish time"}
         runs.append({"outcome": outcome, "ledger": digest})
-        if include_public_ledgers and ledger_path.exists() and digest["visibility"] == "public":
+        if ledger_path.exists() and ((include_public_ledgers and digest["visibility"] == "public")
+                                     or include_sealed_ledgers):
             packed = gzip.compress(ledger_path.read_bytes(), mtime=0)
             if len(packed) <= MAX_LEDGER_GZ:
                 ledgers[outcome["run_id"]] = base64.b64encode(packed).decode("ascii")
@@ -91,12 +95,27 @@ def export_inputs(study_dir: Path) -> list[dict[str, str]]:
             for name in ("study.json", "results.json") if (study_dir / name).exists()]
 
 
-def build_export(study_dir: Path, private_key) -> dict[str, Any]:
-    """Build and sign the evidence document for a study with an in-process Ed25519 key."""
+def alias_request(study_dir: Path, public_key=None) -> dict[str, Any]:
+    """What a server needs to issue the aliases for a study's sealed-safe export: per run its ids,
+    category and ledger visibility; per scenario its path and hash. Nothing is sent but these fields."""
+    bundle = build_bundle(study_dir, public_key, include_public_ledgers=False)
+    runs = [{"run_id": r["outcome"]["run_id"], "scenario_id": r["outcome"].get("scenario_id"),
+             "scenario_sha256": r["outcome"].get("scenario_sha256"), "category": r["outcome"]["category"],
+             "visibility": r["ledger"].get("visibility")} for r in bundle["runs"]]
+    return {"runs": runs, "scenarios": [{"path": s.get("path"), "sha256": s.get("sha256")}
+                                        for s in bundle["study"].get("scenarios", [])]}
+
+
+def build_export(study_dir: Path, private_key, aliases: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Build and sign the evidence document for a study with an in-process Ed25519 key. With `aliases`
+    (from the server's `/admin/aliases` or `Store.alias_map`), the export is sealed-safe: aliases are
+    applied before signing, since a signed document cannot be edited afterwards."""
     from blackbox.keys import public_raw
 
     study_dir, study_json = study_paths(study_dir)
     study = json.loads(study_json.read_text(encoding="utf-8"))
     document = evidence_export.build_document(study, load_outcomes(study_dir), export_inputs(study_dir))
+    if aliases is not None:
+        document = evidence_export.apply_aliases(document, aliases.get("runs") or {}, aliases.get("scenarios") or {})
     signature = evidence_export.sign_document(document, private_key.sign, public_raw(private_key.public_key()))
     return {"evidence": document, "signature": signature}

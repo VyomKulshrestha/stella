@@ -95,12 +95,21 @@ def statuses(sets: list[dict[str, Any]], now: str | None = None) -> dict[str, di
 
 
 def scenario_access(sets: list[dict[str, Any]], now: str | None = None) -> tuple[set[str], set[str]]:
-    """(released, withheld) scenario hashes."""
+    """(open, withheld) scenario hashes.
+
+    A scenario is open when its set is released, or when the publisher marked a set that contains it
+    as publicly revealed (its files were published, as v2's were on Zenodo). A revealed scenario stays
+    open even if a newer, still sealed set shares it: once the file is public there is nothing left to
+    hold back. The release status of the sets themselves is unchanged (see `statuses`)."""
     st = statuses(sets, now)
     released, withheld = set(), set()
     for s in sets:
         (released if st[s["name"]]["status"] == "released" else withheld).update(s["scenario_hashes"])
-    return released - withheld, withheld
+    revealed: set[str] = set()
+    for s in sets:
+        if s.get("revealed_at"):
+            revealed.update(s["scenario_hashes"])
+    return (released - withheld) | revealed, withheld - revealed
 
 
 def describe(sets: list[dict[str, Any]], now: str | None = None) -> list[dict[str, Any]]:
@@ -116,13 +125,19 @@ def describe(sets: list[dict[str, Any]], now: str | None = None) -> list[dict[st
             "released": "Released to Pro subscribers." if s.get("has_package")
                         else "Released; the package has not been uploaded yet.",
         }[info["status"]]
+        revealed = bool(s.get("revealed_at"))
+        if revealed:
+            note = (f"Publicly revealed on {str(s['revealed_at'])[:10]}: its scenario files are published, so "
+                    "runs on its scenarios show full detail. " + note)
+        downloadable = info["status"] == "released" or revealed
         out.append({
             "name": s["name"], "commitment": s["commitment"], "scenario_count": s.get("scenario_count"),
             "sealed_at": s["sealed_at"], "superseded_by": s.get("superseded_by"),
             "superseded_at": s.get("superseded_at"), "release_at": s.get("release_at"),
             "status": info["status"], "blocked_by": info["blocked_by"], "note": note,
-            "package": bool(s.get("has_package")) and info["status"] == "released",
-            "package_sha256": s.get("package_sha256") if info["status"] == "released" else None,
+            "revealed": revealed, "revealed_at": s.get("revealed_at"), "revealed_note": s.get("revealed_note"),
+            "package": bool(s.get("has_package")) and downloadable,
+            "package_sha256": s.get("package_sha256") if downloadable else None,
         })
     return out
 

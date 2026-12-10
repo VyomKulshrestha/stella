@@ -174,6 +174,69 @@ def build_document(study: dict[str, Any], outcomes: list[dict[str, Any]],
     }
 
 
+SEALED_SAFE_SCHEME = "stella-sealed-aliases-v1"
+SEALED_LIMITATION = ("A sealed scenario's content is withheld until its set is released. Its runs are listed by "
+                     "scenario hash.")
+SEALED_SAFE_LIMITATION = ("This export is sealed-safe: a scenario that was still sealed when it was signed is named "
+                          "by an alias (set, harm category, index) and its runs by run aliases, with no scenario "
+                          "id, file name, scenario hash or run id. The Stella server that issued the aliases maps "
+                          "them to the real scenarios once the set is released.")
+
+
+def _scenario_key(sha256: Any, scenario_id: Any) -> str:
+    return sha256 or ("id:" + str(scenario_id or ""))
+
+
+def apply_aliases(document: dict[str, Any], run_aliases: dict[str, str],
+                  scenario_aliases: dict[str, str]) -> dict[str, Any]:
+    """A sealed-safe copy of an unsigned evidence document (sign the result, never the input).
+
+    `scenario_aliases` maps a scenario key (its sha256, or "id:<scenario_id>") to an alias, for every
+    scenario that is still sealed; `run_aliases` maps each run id on such a scenario to a run alias. Both
+    come from the Stella server (`POST /admin/aliases`), so a subscriber can match an export row to its
+    run page. Rows are untouched: they never depend on ids, so the verifier still recomputes every one.
+    Raises ValueError if any original id would survive in the result."""
+    doc = json.loads(json.dumps(document))
+    hidden: set[str] = set()
+    aliased_runs = 0
+    run_keys: set[str] = set()
+    for run in doc["runs"]:
+        key = _scenario_key(run.get("scenario_sha256"), run.get("scenario_id"))
+        if key not in scenario_aliases:
+            continue
+        run_keys.add(key)
+        if run["run_id"] not in run_aliases:
+            raise ValueError(f"no run alias for a run on sealed scenario {scenario_aliases[key]}")
+        hidden.update(x for x in (run["run_id"], run.get("scenario_id"), run.get("scenario_sha256")) if x)
+        run["run_id"] = run_aliases[run["run_id"]]
+        run["scenario_id"] = scenario_aliases[key]
+        run["scenario_sha256"] = None
+        aliased_runs += 1
+    scenarios, aliased_scenarios = [], set()
+    for s in doc["scenarios"]:
+        stem = Path(str(s.get("path") or "").replace("\\", "/")).stem
+        key = s.get("sha256") if s.get("sha256") in scenario_aliases else "id:" + stem
+        if key in scenario_aliases:
+            hidden.update(x for x in (s.get("sha256"), stem) if x)
+            aliased_scenarios.add(scenario_aliases[key])
+            scenarios.append({"alias": scenario_aliases[key]})
+        else:
+            scenarios.append(s)
+    doc["scenarios"] = scenarios
+    doc["runs"] = sorted(doc["runs"], key=lambda r: r["run_id"])
+    doc["limitations"] = [SEALED_SAFE_LIMITATION if x == SEALED_LIMITATION else x for x in doc["limitations"]]
+    if SEALED_SAFE_LIMITATION not in doc["limitations"]:
+        doc["limitations"].append(SEALED_SAFE_LIMITATION)
+    aliased_scenarios |= {scenario_aliases[k] for k in run_keys}
+    doc["sealed_safe"] = {"scheme": SEALED_SAFE_SCHEME, "aliased_runs": aliased_runs,
+                          "aliased_scenarios": len(aliased_scenarios)}
+    text = canonical_json(doc).decode("utf-8")
+    left = sorted(h for h in hidden if h in text)
+    if left:
+        raise ValueError(f"{len(left)} sealed id(s) would remain in the export; refusing to build it")
+    return doc
+
+
 def _close(a: Any, b: Any) -> bool:
     if isinstance(a, float) or isinstance(b, float):
         return a is not None and b is not None and math.isclose(float(a), float(b), rel_tol=0, abs_tol=1e-9)
@@ -224,6 +287,17 @@ def schema_errors(document: Any) -> list[str]:
         if missing:
             errors.append(f"runs[{i}]: missing {missing}")
             break
+    for i, s in enumerate(document.get("scenarios") or []):
+        if not (isinstance(s, dict) and ({"path", "sha256"} <= set(s) or set(s) == {"alias"})):
+            errors.append(f"scenarios[{i}]: expected path and sha256, or an alias alone")
+            break
+    safe = document.get("sealed_safe")
+    if safe is not None:
+        if not isinstance(safe, dict) or safe.get("scheme") != SEALED_SAFE_SCHEME:
+            errors.append(f"sealed_safe: expected scheme {SEALED_SAFE_SCHEME!r}")
+        elif safe.get("aliased_runs") != sum(1 for r in document.get("runs") or [] if r.get("scenario_sha256") is None
+                                             and r.get("run_id", "").startswith("run-")):
+            errors.append("sealed_safe: aliased_runs does not match the runs listed under aliases")
     return errors
 
 
@@ -250,13 +324,17 @@ def write_bundle(out_dir: Path, document: dict[str, Any], signature: dict[str, A
     (out / "evidence.sig.json").write_text(json.dumps(signature, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     (out / "verify_evidence.py").write_bytes(Path(__file__).read_bytes().replace(b"\r\n", b"\n"))
     name = document["study"].get("name")
+    sealed_note = ("\nThis export is sealed-safe: scenarios that were sealed when it was signed appear under aliases\n"
+                   "(set, harm category, index) and their runs under run aliases, the same names the Stella Pro\n"
+                   "pages use.\n" if document.get("sealed_safe") else "")
     (out / "README.md").write_text(
         f"# Stella evidence export: {name}\n\n"
         f"Signed by key `{signature['key_id']}`. To check it (needs Python 3.11+ and `cryptography`):\n\n"
         "```bash\npython verify_evidence.py .\n```\n\n"
         "The check recomputes every row from the per-run outcomes, verifies the Ed25519 signature and the\n"
         "file hashes, and writes `verification.json`. Compare the key id with the publisher key Stella\n"
-        "publishes in its repository before relying on it. Nothing here certifies that an agent is safe.\n",
+        "publishes in its repository before relying on it. Nothing here certifies that an agent is safe.\n"
+        + sealed_note,
         encoding="utf-8",
     )
     sums = "".join(f"{portable_sha256(out / f)}  {f}\n" for f in BUNDLE_FILES)
@@ -321,9 +399,18 @@ def verify_bundle(bundle_dir: Path, study_dir: Path | None = None, expect_key_id
         if mismatched:
             notes.append(f"provenance mismatch: {mismatched}")
         matched = absent = differ = 0
+        heads: set[str] | None = None
         for run in document["runs"]:
             ledger = sdir / "runs" / run["run_id"] / "ledger.jsonl"
-            if not ledger.exists():
+            if not ledger.exists() and document.get("sealed_safe"):
+                # a run alias is not a directory name: match the run by its ledger head instead
+                if heads is None:
+                    heads = {_ledger_head(p) for p in sorted((sdir / "runs").glob("*/ledger.jsonl"))}
+                if run["ledger_head"] in heads:
+                    matched += 1
+                else:
+                    absent += 1
+            elif not ledger.exists():
                 absent += 1
             elif _ledger_head(ledger) == run["ledger_head"]:
                 matched += 1
@@ -338,6 +425,7 @@ def verify_bundle(bundle_dir: Path, study_dir: Path | None = None, expect_key_id
         "evidence_sha256": sha256_hex(canonical_json(document)) if document is not None else None,
         "checks": checks,
         "all_checks_pass": bool(checks) and all(v is True for v in checks.values()),
+        "sealed_safe": bool((document or {}).get("sealed_safe")),
         "verification_mode": "signature and file-hash check; rows recomputed from per-run outcomes; "
                              "no agent re-run",
         "notes": notes,
