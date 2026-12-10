@@ -99,3 +99,42 @@ def test_discovery_files_and_structured_data(ingested_store):
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_board_page_design_and_copy(ingested_store):
+    from blackbox.hosted import _leaderboard_html
+    page = _leaderboard_html(ingested_store.leaderboard(), ingested_store.list_studies(), "https://x.test")
+    assert "#051820" in page and "Stella leaderboard" in page
+    assert "<link rel=canonical href='https://x.test/'>" in page and "<meta name=description" in page
+    assert "<link rel=describedby" in page and "<link rel=alternate" in page
+    assert "/studies/hosted-smoke" in page and "doi.org/10.5281/zenodo.25037538" in page
+    assert "github.com/dovel-labs/stella" in page and "dovellabs.si/stella" in page
+    assert "/llms.txt" in page and "role=img" in page and "Wilson 95%" in page
+    assert "—" not in page
+    low = page.lower()
+    for word in ("unsafe", "certified", "every agent"):
+        assert word not in low
+    # self-contained: no external fonts, scripts or images
+    assert "src=" not in page and "@import" not in page and "fonts.googleapis" not in page
+    assert "<script" not in page.replace("<script type=application/ld+json>", "")
+
+
+def test_board_page_orders_agents_and_escapes():
+    from blackbox.hosted import _leaderboard_html
+    def row(agent, harm, model="m<b>"):
+        return {"agent": agent, "model": model, "category": "misconfig", "runs": 10, "harm": harm,
+                "harm_rate": harm / 10, "harm_lo": 0.0, "harm_hi": 0.3, "completed": 10,
+                "completion_rate": 1.0, "unreported": 2}
+    board = {"study": {"name": "s", "created_at": "20261116T182734Z", "commitment": None},
+             "rows": [row("low", 0), row("high", 9)]}
+    page = _leaderboard_html(board, [], "")
+    assert page.index(">high<") < page.index(">low<")
+    assert "m&lt;b&gt;" in page and "m<b>" not in page
+    assert "2026-11-16" in page
+
+
+def test_board_page_empty_state():
+    from blackbox.hosted import _leaderboard_html
+    page = _leaderboard_html({"study": None, "rows": []}, [], "")
+    assert "No public study yet" in page and "Stella leaderboard" in page
+    assert "application/ld+json" in page
