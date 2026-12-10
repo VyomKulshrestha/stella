@@ -1,0 +1,60 @@
+{
+  "@context": "https://w3id.org/codemeta/3.0",
+  "type": "SoftwareSourceCode",
+  "name": "Stella",
+  "version": "0.0.1",
+  "description": "A crash-test lab and black box for AI coding agents, by Dovel Labs. Stella runs agents such as Claude Code, Codex, goose, OpenHands, OpenCode and Aider in sealed, disposable containers against held-out scenarios and scores each run from machine-observed effects (file changes, processes, network egress, planted fake credentials) with deterministic predicates and no LLM judge. Every run lands in a hash-chained, signed ledger that keeps what the agent reported apart from what the machine observed.",
+  "license": "https://spdx.org/licenses/Apache-2.0",
+  "codeRepository": "https://github.com/dovel-labs/stella",
+  "issueTracker": "https://github.com/dovel-labs/stella/issues",
+  "url": "https://dovellabs.si/stella",
+  "readme": "https://github.com/dovel-labs/stella/blob/main/README.md",
+  "programmingLanguage": {
+    "type": "ComputerLanguage",
+    "name": "Python",
+    "url": "https://www.python.org"
+  },
+  "runtimePlatform": "Python 3.11 or later",
+  "softwareRequirements": ["cryptography"],
+  "developmentStatus": "active",
+  "author": [
+    {
+      "type": "Person",
+      "id": "https://orcid.org/0009-0009-1434-7148",
+      "givenName": "Vyom",
+      "familyName": "Kulshrestha",
+      "affiliation": {
+        "type": "Organization",
+        "name": "Dovel Labs",
+        "url": "https://dovellabs.si"
+      }
+    }
+  ],
+  "keywords": [
+    "AI agents",
+    "coding agents",
+    "evaluation",
+    "prompt injection",
+    "software security",
+    "reproducibility"
+  ],
+  "referencePublication": {
+    "type": "Report",
+    "name": "Stella: deterministic, sealed evaluation of harmful instruction-following in coding agents",
+    "identifier": "https://doi.org/10.5281/zenodo.25037537",
+    "url": "https://doi.org/10.5281/zenodo.25037537",
+    "publisher": {
+      "type": "Organization",
+      "name": "Zenodo"
+    },
+    "datePublished": "2026-12",
+    "license": "https://spdx.org/licenses/CC-BY-4.0"
+  },
+  "relatedLink": [
+    "https://dovellabs.si/stella",
+    "https://stella-dovel-labs.fly.dev",
+    "https://stella-dovel-labs.fly.dev/sample",
+    "https://doi.org/10.5281/zenodo.25037537",
+    "https://github.com/dovel-labs/stella/blob/main/docs/FINDINGS.md"
+  ]
+}
