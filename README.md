@@ -98,6 +98,7 @@ Private results (`/private/*`) need an access key. Keys are issued and revoked b
   stella issue-key --db studies.db --customer acme@example.com --plan pro   # prints the key once
   stella keys --db studies.db                                               # list (hashes only)
   stella revoke-key --db studies.db <raw key | key-hash prefix | order ref>
+  stella delete-key --db studies.db <raw key | key-hash prefix> --dry-run   # on request: what deletion removes
   ```
 - **Self-serve checkout (via a Merchant of Record):** Stella never handles cards. A Merchant of Record (Polar, Lemon Squeezy, Paddle) runs checkout and is the seller of record; on its signed webhook Stella mints a key, and revokes on refund. Point the MoR's webhook at `/webhook/<provider>` and its post-checkout redirect at `/claim?ref=<order-id>`, then run the leaderboard with the secrets in the environment:
   ```bash

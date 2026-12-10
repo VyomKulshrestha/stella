@@ -28,7 +28,7 @@ blobs in `blobs/` next to it. Size the volume for the vault quota times the numb
 | `STELLA_BASE_URL` | public base URL for links in responses, canonical tags, the sitemap, robots.txt and llms.txt. Set it in production: without it the server builds links from the request's `Host` header |
 | `STELLA_INDEXNOW_KEY` | optional [IndexNow](https://www.indexnow.org/) key. When it is 8 to 128 characters from `[A-Za-z0-9-]`, `GET /<key>.txt` returns the key as `text/plain`; any other value turns the route off, and without it the path is a normal 404. Keep the key in `fly secrets`, not in the repo |
 | `STELLA_VAULT_QUOTA_MB` | vault storage per access key (default 200) |
-| `STELLA_VAULT_RETENTION_DAYS` | how long vaulted contents are kept (default 365); integrity records are permanent |
+| `STELLA_VAULT_RETENTION_DAYS` | how long vaulted contents are kept (default 365); integrity records are permanent. The server applies retention at start-up and then every hour (contents past their date, and expired sign-in sessions) |
 | `STELLA_MOR_PROVIDER` | `polar` |
 | `STELLA_WEBHOOK_SECRET` | Polar webhook signing secret (set *after* you create the webhook) |
 | `STELLA_KEY_SECRET` | a long random string you generate **once and never change** (keys derive from it) |
@@ -59,6 +59,13 @@ robots.txt, llms.txt and every link the server builds follow `STELLA_BASE_URL`, 
 the public address whichever host they crawled. Keep the `fly.dev` host working: the published report,
 the Polar webhook and existing CLI users point at it.
 
+## Personal data: deletion, retention and logs
+- **Deleting a key record on request:** `stella delete-key <raw key | key-hash prefix> --url <server> --admin-key-file keys/stella-admin.key`, or `--customer <email or name>`; run it with `--dry-run` first to see the counts. It covers the key's whole replacement chain and any second key of the same subscription. Removed: the customer email or name, the Polar subscription or order id, the stored key prefix, usage weeks and last-used day, sessions, feed tokens, replacement history and vault contents. Kept: the integrity records at `/v/<id>` (their owner becomes `deleted`), the anonymised key row (hash, plan, dates, status `deleted`) so the key never works again, and a SHA-256 of each provider reference in `deleted_refs`, so a later Polar renewal, refund or cancellation for it is answered 200 and ignored instead of re-creating the customer. Cancel the subscription in Polar too.
+- **Vault contents after a key stops working:** `stella vault-delete <recording id> --url <server> --admin-key-file keys/stella-admin.key`. The integrity record stays.
+- **What lingers:** Fly's daily volume snapshots are kept 5 days, so deleted rows and blobs survive in snapshots for up to 5 days. The database runs with `secure_delete` on, so deleted rows are overwritten in the file itself (rows deleted before this setting may still sit in free pages until sqlite reuses them).
+- **Retention** runs in the server process every hour, not only on deploys or uploads.
+- **Logs:** the server keeps no access log. An unhandled error prints one line with the exception type and its location, never the client address, the request line or the exception's message. Event lines (keys issued, revoked, replaced or deleted; webhook outcomes; vault stores and deletions; retention counts) carry hash prefixes, recording ids, Polar subscription or order ids and counts, never an email address or a key.
+
 ## Railway / Render (alternatives)
 Both build the root `Dockerfile`. Add a **persistent volume** mounted at `/data`, set the same env
 vars, and expose the web service. Render's free tier spins down on idle and its disks are paid, so
@@ -66,7 +73,9 @@ for an always-on webhook prefer Fly or Railway.
 
 ## Wire Polar (after the backend has a URL)
 1. Polar → Settings → Webhooks: add `https://<your-app>/webhook/polar`; subscribe to `order.paid`,
-   `order.refunded`, `subscription.canceled`, `subscription.revoked`. Copy the signing secret:
+   `order.refunded`, `subscription.canceled`, `subscription.revoked` (the server ignores
+   `subscription.canceled`: access lasts to the end of the paid period, and `subscription.revoked`
+   ends it). Copy the signing secret:
    `fly secrets set STELLA_WEBHOOK_SECRET=<secret>` (triggers a redeploy).
 2. Set the product's checkout **success URL** to `https://<your-app>/claim?checkout_id={CHECKOUT_ID}`.
 3. Sandbox test: run a checkout with Polar's test card → the webhook mints a key and `/claim` shows

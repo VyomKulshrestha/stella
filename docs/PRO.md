@@ -47,7 +47,7 @@ or order id, and sign-ins, key replacements and vault uploads are stored with th
 does not store IP addresses or log requests, keeps no per-page counts, and does not count a feed reader
 fetching the Atom URL. Our host, Fly.io, routes every request and sees the IP address it came from. A
 replacement key continues the record of the key it replaced. To have a key record deleted, write to
-hello@dovellabs.si.
+hello@dovellabs.si ([what deletion removes](#deleting-a-key-record)).
 
 What each plan opens is one table in `blackbox/plans.py`. A key's plan is free text: `free` is the
 free key, `admin` is the server's admin key, and every other name (`standard`, `pro`, the Polar
@@ -137,7 +137,27 @@ signature; whoever holds the full ledger can later prove it matches. `--full` se
 after a credential scan on both ends; a ledger with credential-shaped strings is refused. While your
 key works, you can delete stored contents yourself (`DELETE /private/vault/<id>`). After it stops
 working (revoked, or the subscription ended), write to hello@dovellabs.si and the publisher deletes
-them. Either way the integrity record stays.
+them (`stella vault-delete`). Either way the integrity record stays.
+
+Retention runs in the server every hour: contents past their date (90 days on a free key, 12 months on
+Pro) are deleted at the next hourly pass, and expired sign-in sessions with them.
+
+### Deleting a key record
+On request (write to hello@dovellabs.si), the publisher runs `stella delete-key`. For the key, every key
+before or after it in its replacement chain, and any second key of the same subscription:
+
+- The key stops working at once, like a revoked key, and every signed-in browser is signed out.
+- Removed: the email address or name it was issued to, the Polar subscription or order id, the key's
+  first characters, its ISO weeks of use and last day used, its sign-in sessions, its feed URL, its
+  replacement history, and the stored contents of each of its vault recordings.
+- Kept: each recording's integrity record at `/v/<id>`, no longer linked to any key, so a ledger can
+  still be checked against it; and the anonymised key row (a hash of the key, its plan, when it was
+  issued and when it stopped working), so the key can never work again. The Polar subscription or order id
+  is kept only as a hash, so a later renewal, refund or cancellation from Polar for it is ignored and
+  does not bring the record back. Cancel a running subscription in the Polar customer portal as well:
+  deleting the key record does not stop Polar from charging.
+- Fly.io keeps daily volume snapshots for 5 days, so deleted data stays in those snapshots for up to 5
+  days after deletion.
 
 ### Incident intake terms
 By sending an incident you confirm you may share it. Stella removes names, hosts, paths and
@@ -161,4 +181,6 @@ and the agent never sees it, so the API spend is yours. Arranged by email; the k
 - Issue a free key when someone asks for one by email: `stella issue-key --plan free --customer <their email> --url <server>`. Reply with the key from your own mail client; it is shown once and only its hash is stored. Revoke it like any other key.
 - `stella issue-key` (with `--db` or `--url`) and `POST /admin/keys` accept the plan names `free`, `pro`, `standard` and `lab`, in any case, and store them in lower case. Any other name is refused with the list of accepted names, so a typo such as `fre` cannot become a full Pro key. To issue another name on purpose, add `--custom-plan` (or `"custom_plan": true` in the body); such a key gets full Pro access. Keys from the billing webhook keep the Polar product name as their plan and are not checked.
 - See who uses Stella: `stella usage --url <server>` (or `GET /admin/usage`) prints, per plan, keys issued, keys current, current keys ever used (in at least one ISO week), keys used in the last 7 and 30 days, keys used in two or more ISO weeks, current keys that hold at least one vault recording (a recording whose contents were deleted still counts, since its integrity record stays), and vault recordings. A replaced key is counted once, as the key that replaced it; its weeks and its vault move with it. `stella keys --url <server>` shows each key's plan, last day used and number of active weeks. Both read the admin key from `$STELLA_ADMIN_KEY`.
+- Delete a key record on request: `stella delete-key <raw key | key-hash prefix of 8+ hex characters> --url <server> --admin-key-file keys/stella-admin.key`, or `--customer <their email or name>` for every key issued to them. Add `--dry-run` first: it prints the counts that would be removed and changes nothing. It calls `POST /admin/keys/delete`; the output and the server log carry counts only, never the email. What it removes and keeps: [Deleting a key record](#deleting-a-key-record).
+- Delete a recording's vault contents for someone whose key no longer works: `stella vault-delete <recording id or /v/<id> URL> --url <server> --admin-key-file keys/stella-admin.key` (`POST /admin/vault/delete`). The integrity record stays and keeps its owner.
 - Ratings refresh monthly. Record the cohort's API spend so the Pro price keeps covering it.
