@@ -47,6 +47,21 @@ rule that fired, unreported effects, background hosts, the ledger), `/pro/readin
 links to; writes (vault uploads and deletes) still need the `X-API-Key` header. `/sample` is a public
 copy of one run page, built from a run on an open scenario.
 
+### Replacing a key
+If your key leaks, replace it: on `/pro`, "Replace the key". The old key stops working at once,
+everywhere it is used, and is rejected exactly like a revoked key. Other signed-in browsers are signed
+out, the feed URL changes (it is tied to the key), vault recordings move to the new key, and the order
+link (`/claim?checkout_id=...`) shows the new key from then on. Cancelling still revokes whichever key
+is current. A key can be replaced three times in 24 hours from `/pro`; for more, write to
+hello@dovellabs.si. On request (a leak reported by email) the publisher runs
+`stella replace-key <provider-ref | key-hash prefix> --url <server>`, which prints the new key once.
+
+How it works: a self-serve key is derived from the order reference with a server secret. A replacement
+key is derived with the same secret from the old key's hash, and the server stores only the chain of
+hashes (old to new). `/claim` recomputes the first key from the order reference and follows the chain
+to the current one. Without the server secret, neither an old key nor an order reference yields a key.
+Keys issued before this change need no migration: a key with no replacement is the current key.
+
 ### Cancelling and refunds
 Cancel at any time in the Polar customer portal. Access lasts until the end of the period already
 paid for; the key is revoked when the subscription ends. There are no refunds, except where the law

@@ -282,6 +282,9 @@ def overview(ctx: dict[str, Any]) -> str:
         "<p class=note>If it reproduces, it enters a future cohort and the agents in that cohort are rated "
         "against it. Stella removes names, hosts, paths and credentials first and never publishes the original "
         "recording. Send only what you may share.</p></section>"
+        "<section class=panel><h3>Your access key</h3>"
+        "<p>If your key leaks, replace it. The old key stops working at once and your feed URL changes.</p>"
+        "<div class=actions><a class='btn ghost' href='/pro/key'>Replace the key</a></div></section>"
         "<section class=panel><h3>Cancel</h3>"
         + (f"<p>Cancel in the <a href='{esc(ctx['portal_url'])}'>Polar customer portal</a>.</p>" if ctx.get("portal_url")
            else "<p>Cancel in the Polar customer portal; the link is in your Polar receipt email.</p>")
@@ -794,6 +797,47 @@ def claim(raw_key: str, order_url: str, base: str, nonce: str) -> str:
     )
     return page("Welcome to Stella Pro", "Welcome to Stella Pro", body, nonce=nonce, script=COPY_JS,
                 lede="Your subscription is active. Below is the key that opens it.")
+
+
+def key_confirm(is_admin: bool, error: str | None = None) -> str:
+    err = f"<p class=err role=alert>{esc(error)}</p>" if error else ""
+    if is_admin:
+        body = (err + "<div class=empty><p>The admin key is set on the server.</p>"
+                "<p>Change it in the server's environment; it cannot be replaced here.</p></div>")
+        return page("Replace your key · Stella Pro", "Replace your key", body, signed_in=True)
+    body = (
+        err + "<section class='panel signin'><h3>What happens</h3><ul class=notes>"
+        "<li>A new key is made and shown to you once, on the next page.</li>"
+        "<li>The current key stops working at once, everywhere it is used: scripts, CI, other browsers. "
+        "Other signed-in browsers are signed out.</li>"
+        "<li>Your feed URL changes, because it is tied to the key. Update it in Slack or your reader.</li>"
+        "<li>Your vault recordings stay yours. Your order link shows the new key from now on.</li>"
+        f"<li>You can replace the key {KEY_LIMIT_TEXT}.</li></ul>"
+        "<form method=post action='/pro/key/replace' class=actions>"
+        "<input type=hidden name=confirm value=replace>"
+        "<button class=btn type=submit>Replace the key now</button>"
+        "<a class='btn ghost' href='/pro'>Keep the current key</a></form></section>")
+    return page("Replace your key · Stella Pro", "Replace your key", body, signed_in=True,
+                lede="If your key leaks, replace it.")
+
+
+KEY_LIMIT_TEXT = "up to three times in 24 hours; for more, write to hello@dovellabs.si"
+
+
+def key_new(raw_key: str, base: str, nonce: str) -> str:
+    body = (
+        "<section class=panel><h3>Your new access key</h3>"
+        "<label for=k class=note style='font-weight:400'>Select it, or use Copy. It is shown only here.</label>"
+        f"<div class=keybox><input class=field id=k readonly value='{esc(raw_key)}' spellcheck=false autocomplete=off>"
+        "<button class='btn ghost' id=copy type=button hidden>Copy</button></div>"
+        "<p style='margin-top:.8rem'><b>Store it in your password manager now</b> and update every script that "
+        "used the old key. This browser is already signed in with the new key.</p>"
+        "<div class=actions><a class=btn href='/pro'>Back to Stella Pro</a></div></section>"
+        "<h2>Update these</h2><ul class=notes>"
+        f"<li>Scripts and CI: <code>X-API-Key</code> for <code>{esc(base)}/private</code>.</li>"
+        "<li>The Slack feed: copy the new feed URL from the overview and subscribe again.</li></ul>")
+    return page("New key · Stella Pro", "Key replaced", body, signed_in=True, nonce=nonce, script=COPY_JS,
+                lede="The old key no longer works.")
 
 
 def not_found(signed_in: bool, what: str = "That page") -> str:

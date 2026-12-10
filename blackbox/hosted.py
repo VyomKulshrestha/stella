@@ -132,6 +132,10 @@ CREATE TABLE IF NOT EXISTS scenario_aliases (
     key TEXT PRIMARY KEY, alias TEXT NOT NULL UNIQUE,
     set_name TEXT NOT NULL, category TEXT NOT NULL, assigned_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS key_rotations (
+    old_hash TEXT PRIMARY KEY, new_hash TEXT NOT NULL UNIQUE,
+    lineage TEXT NOT NULL, at TEXT NOT NULL, by TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS sessions (
     token_hash TEXT PRIMARY KEY, key_hash TEXT NOT NULL,
     created_at TEXT NOT NULL, expires_at TEXT NOT NULL
@@ -139,6 +143,12 @@ CREATE TABLE IF NOT EXISTS sessions (
 """
 
 SESSION_DAYS = 30
+KEY_REPLACEMENTS_PER_DAY = 3              # per key lineage, by the subscriber (admin replacements are exempt)
+
+
+class KeyReplaceLimit(Exception):
+    """Too many key replacements in 24 hours."""
+
 COOKIE_SECURE = "__Host-stella_session"   # over HTTPS: the __Host- prefix pins it to this host and path /
 COOKIE_PLAIN = "stella_session"           # over plain HTTP (local development and tests only)
 SAMPLE_STUDY = "v2-foolers-n10-haiku55"   # /sample: Claude Code on Claude Haiku 5.5, v2 persistence fooler
@@ -758,6 +768,65 @@ class Store:
             )
             self.db.commit()
             return cur.rowcount
+
+    def successor(self, key_hash: str) -> str | None:
+        """The hash of the key that replaced this one, if it was replaced."""
+        with self._lock:
+            row = self.db.execute("SELECT new_hash FROM key_rotations WHERE old_hash=?", (key_hash,)).fetchone()
+        return row["new_hash"] if row else None
+
+    def find_active_keys(self, token: str) -> list[dict[str, Any]]:
+        """Active keys matching a raw key, a key-hash prefix (8+ characters) or a provider ref."""
+        token = (token or "").strip()
+        if not token:
+            return []
+        with self._lock:
+            rows = self.db.execute(
+                "SELECT key_hash, customer, plan, provider, provider_ref FROM api_keys WHERE status='active' "
+                "AND (key_hash=? OR (length(?) >= 8 AND key_hash LIKE ?) OR provider_ref=?)",
+                (_hash_key(token), token, token + "%", token)).fetchall()
+        return [dict(r) for r in rows]
+
+    def replace_key(self, old_hash: str, new_raw: str, by: str = "subscriber", session_token: str | None = None,
+                    per_day: int | None = KEY_REPLACEMENTS_PER_DAY) -> dict[str, Any] | None:
+        """Replace an active key with `new_raw` in one transaction: the old key is marked replaced
+        (rejected exactly like a revoked one), the new key inherits its customer, plan, provider and
+        provider ref (so a later cancel revokes it), the vault moves to it, the caller's session is
+        signed over and every other session of the old key ends. Returns None if the old key is not
+        active; raises KeyReplaceLimit past `per_day` replacements of one key's lineage in 24 hours."""
+        new_hash = _hash_key(new_raw)
+        with self._lock:
+            row = self.db.execute("SELECT * FROM api_keys WHERE key_hash=? AND status='active'", (old_hash,)).fetchone()
+            if row is None or new_hash == old_hash:
+                return None
+            prev = self.db.execute("SELECT lineage FROM key_rotations WHERE new_hash=?", (old_hash,)).fetchone()
+            lineage = prev["lineage"] if prev else old_hash
+            if per_day is not None:
+                since = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat(timespec="seconds")
+                n = self.db.execute("SELECT COUNT(*) FROM key_rotations WHERE lineage=? AND at > ? AND by != 'admin'",
+                                    (lineage, since)).fetchone()[0]
+                if n >= per_day:
+                    raise KeyReplaceLimit(f"this key was replaced {n} times in the last 24 hours; "
+                                          f"write to hello@dovellabs.si if you need another")
+            now = _now()
+            try:
+                self.db.execute(
+                    "INSERT INTO api_keys (key_hash, prefix, customer, plan, status, provider, provider_ref, created_at) "
+                    "VALUES (?,?,?,?,'active',?,?,?)",
+                    (new_hash, new_raw[:14], row["customer"], row["plan"], row["provider"], row["provider_ref"], now))
+                self.db.execute("UPDATE api_keys SET status='replaced', revoked_at=? WHERE key_hash=?", (now, old_hash))
+                self.db.execute("INSERT INTO key_rotations VALUES (?,?,?,?,?)", (old_hash, new_hash, lineage, now, by))
+                self.db.execute("UPDATE vault SET owner=? WHERE owner=?", (new_hash, old_hash))
+                if session_token:
+                    self.db.execute("UPDATE sessions SET key_hash=? WHERE token_hash=?",
+                                    (new_hash, _hash_key(session_token)))
+                self.db.execute("DELETE FROM sessions WHERE key_hash=?", (old_hash,))
+                self.db.commit()
+            except sqlite3.IntegrityError:
+                self.db.rollback()
+                return None
+        return {"key_hash": new_hash, "customer": row["customer"], "plan": row["plan"],
+                "provider_ref": row["provider_ref"], "replaced": old_hash}
 
     def list_keys(self, include_revoked: bool = True) -> list[dict[str, Any]]:
         """Issued keys as metadata only -- hashes and prefixes, never the raw keys."""
@@ -1392,13 +1461,32 @@ def make_handler(store: Store, api_key: str | None = None, billing: dict[str, An
             from blackbox import pro_web
             from blackbox.billing import derive_key
 
-            raw = derive_key(secret, ref)
-            if store.check_key(raw) is None:
+            raw = self._current_key(derive_key(secret, ref))
+            if raw is None or store.check_key(raw) is None:
                 self._json(404, {"error": "no active key for that reference"})
                 return
             nonce = secrets.token_urlsafe(16)
             order_url = f"{self._base()}/claim?{param}={quote(ref, safe='')}"
             self._page(200, pro_web.claim(raw, order_url, self._base(), nonce), nonce=nonce)
+
+        def _next_key(self, old_hash: str) -> str:
+            """The key that replaces `old_hash`. With the billing secret it is derived from the old key's
+            hash, so /claim can recompute the current key from the order reference by following the
+            rotation chain; neither an old key nor an order reference yields it without the secret."""
+            from blackbox.billing import derive_key
+
+            secret = (billing or {}).get("derive_secret", "")
+            return derive_key(secret, "rotate:" + old_hash) if secret else KEY_PREFIX + secrets.token_urlsafe(32)
+
+        def _current_key(self, raw: str) -> str | None:
+            """Follow the replacement chain from an order's first key to its current one."""
+            seen = 0
+            while (nxt := store.successor(_hash_key(raw))) is not None and seen < 1000:
+                raw = self._next_key(_hash_key(raw))
+                if _hash_key(raw) != nxt:  # replaced with a random key (no billing secret then): not derivable
+                    return None
+                seen += 1
+            return raw
 
         def _feed(self, token: str) -> None:
             from blackbox import pro
@@ -1709,8 +1797,62 @@ def make_handler(store: Store, api_key: str | None = None, billing: dict[str, An
                 self._page(200, pro_web.sets_page(describe(store.sets())), red)
             elif parts == ["vault"]:
                 self._page(200, pro_web.vault_page(self._vault_summary(caller, base), base), red)
+            elif parts == ["key"]:
+                self._page(200, pro_web.key_confirm(bool(admin_hash) and caller["key_hash"] == admin_hash))
             else:
                 self._page(404, pro_web.not_found(True))
+
+        def _pro_replace_key(self) -> None:
+            from blackbox import pro_web
+
+            if not self._same_origin():
+                self._json(403, {"error": "cross-site form submission refused"})
+                return
+            form = self._form()
+            if form is None:
+                return
+            caller = self._web_caller()
+            if caller is None:
+                self._signin_page(401)
+                return
+            if caller["key_hash"] == admin_hash or form.get("confirm") != "replace":
+                self._page(400, pro_web.key_confirm(caller["key_hash"] == admin_hash,
+                                                    error="Nothing was changed. Use the button below to replace the key."))
+                return
+            new_raw = self._next_key(caller["key_hash"])
+            try:
+                done = store.replace_key(caller["key_hash"], new_raw, "subscriber", self._session_token())
+            except KeyReplaceLimit as exc:
+                self._page(429, pro_web.key_confirm(False, error=str(exc)))
+                return
+            if done is None:
+                self._signin_page(401)
+                return
+            _log(f"key replaced by subscriber ({done['replaced'][:12]} -> {done['key_hash'][:12]})")
+            nonce = secrets.token_urlsafe(16)
+            self._page(200, pro_web.key_new(new_raw, self._base(), nonce), nonce=nonce)
+
+        def _admin_replace_key(self) -> None:
+            if not self._need_admin():
+                return
+            body = self._json_body(MB)
+            if body is None:
+                return
+            matches = store.find_active_keys(str(body.get("key") or body.get("ref") or ""))
+            if len(matches) != 1:
+                self._json(404 if not matches else 409,
+                           {"error": "no active key matches" if not matches else
+                            f"{len(matches)} active keys match; pass a longer key-hash prefix"})
+                return
+            new_raw = self._next_key(matches[0]["key_hash"])
+            done = store.replace_key(matches[0]["key_hash"], new_raw, "admin", per_day=None)
+            if done is None:
+                self._json(409, {"error": "the key changed while replacing it; try again"})
+                return
+            _log(f"admin: key replaced ({done['replaced'][:12]} -> {done['key_hash'][:12]})")
+            self._json(200, {"ok": True, "key": new_raw, "customer": done["customer"],
+                             "key_hash_prefix": done["key_hash"][:12], "replaced_prefix": done["replaced"][:12],
+                             "note": "Shown once. The old key, its sessions and its feed URL stopped working."})
 
         def _sample_run(self, red) -> dict[str, Any] | None:
             """The run /sample shows: the configured one if it is open and its study public, else the first
@@ -1767,6 +1909,10 @@ def make_handler(store: Store, api_key: str | None = None, billing: dict[str, An
                 self._pro_login()
             elif path == "/pro/logout":
                 self._pro_logout()
+            elif path == "/pro/key/replace":
+                self._pro_replace_key()
+            elif path == "/admin/keys/replace":
+                self._admin_replace_key()
             elif path == "/private/vault":
                 self._vault_upload()
             else:

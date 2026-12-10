@@ -469,6 +469,43 @@ def cmd_reveal_set(args) -> int:
     return 0
 
 
+def cmd_replace_key(args) -> int:
+    """Replace a customer's key (a leak reported by email). Prints the new key once."""
+    if args.url:
+        from blackbox import client
+
+        admin = client.read_key("STELLA_ADMIN_KEY", args.admin_key_file)
+        status, body = client.post_json(f"{args.url.rstrip('/')}/admin/keys/replace", {"ref": args.token}, admin)
+        if status != 200:
+            print(f"error: {status} {body.get('error')}", file=sys.stderr)
+            return 1
+        raw, customer = body["key"], body["customer"]
+    else:
+        from blackbox.billing import derive_key
+        from blackbox.hosted import KEY_PREFIX, Store
+
+        store = Store(args.db)
+        try:
+            matches = store.find_active_keys(args.token)
+            if len(matches) != 1:
+                print(f"error: {len(matches)} active keys match; pass a raw key, a longer key-hash prefix or a "
+                      "provider ref", file=sys.stderr)
+                return 1
+            old = matches[0]["key_hash"]
+            secret = os.environ.get("STELLA_KEY_SECRET", "")
+            raw = derive_key(secret, "rotate:" + old) if secret else KEY_PREFIX + secrets.token_urlsafe(32)
+            done = store.replace_key(old, raw, "admin", per_day=None)
+            if done is None:
+                print("error: the key is not active", file=sys.stderr)
+                return 1
+            customer = done["customer"]
+        finally:
+            store.close()
+    print(f"replaced the key of {customer}; the old key, its sessions and its feed URL stopped working.")
+    print(f"new key (shown once): {raw}")
+    return 0
+
+
 def cmd_package_set(args) -> int:
     from blackbox.sets import package_set
 
@@ -897,6 +934,15 @@ def build_parser() -> argparse.ArgumentParser:
     tgt.add_argument("--url", help="server base URL (admin key in $STELLA_ADMIN_KEY)")
     p.add_argument("--admin-key-file")
     p.set_defaults(func=cmd_reveal_set)
+
+    p = sub.add_parser("replace-key", help="replace a customer's access key (e.g. a reported leak); prints the "
+                                           "new key once")
+    p.add_argument("token", help="the raw key, a key-hash prefix (8+ characters) or the provider ref")
+    tgt = p.add_mutually_exclusive_group(required=True)
+    tgt.add_argument("--db", help="local sqlite store (derives the key with $STELLA_KEY_SECRET when set)")
+    tgt.add_argument("--url", help="server base URL (admin key in $STELLA_ADMIN_KEY)")
+    p.add_argument("--admin-key-file")
+    p.set_defaults(func=cmd_replace_key)
 
     p = sub.add_parser("package-set", help="build the release package for a retired sealed set")
     p.add_argument("--name", required=True)
