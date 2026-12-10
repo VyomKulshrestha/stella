@@ -760,12 +760,12 @@ class Store:
 
     def revoke_key(self, token: str) -> int:
         """Revoke by raw key, key-hash (full or prefix), or provider_ref. Returns the count revoked."""
+        where = "status='active' AND (key_hash=? OR key_hash LIKE ? OR provider_ref=?)"
+        args = (_hash_key(token), token + "%", token)
         with self._lock:
-            cur = self.db.execute(
-                "UPDATE api_keys SET status='revoked', revoked_at=? "
-                "WHERE status='active' AND (key_hash=? OR key_hash LIKE ? OR provider_ref=?)",
-                (_now(), _hash_key(token), token + "%", token),
-            )
+            # sessions of a revoked key already fail (a session only reads as its key does); drop them too
+            self.db.execute(f"DELETE FROM sessions WHERE key_hash IN (SELECT key_hash FROM api_keys WHERE {where})", args)
+            cur = self.db.execute(f"UPDATE api_keys SET status='revoked', revoked_at=? WHERE {where}", (_now(), *args))
             self.db.commit()
             return cur.rowcount
 
@@ -1436,6 +1436,8 @@ def make_handler(store: Store, api_key: str | None = None, billing: dict[str, An
                 self._json(200 if study else 404, study or {"error": "not found"})
             elif path == "/claim":
                 self._claim(q)
+            elif path == "/admin/keys":
+                self._admin_list_keys()
             elif path == "/sample":
                 self._sample()
             elif path == "/pro" or path.startswith("/pro/"):
@@ -1854,6 +1856,69 @@ def make_handler(store: Store, api_key: str | None = None, billing: dict[str, An
                              "key_hash_prefix": done["key_hash"][:12], "replaced_prefix": done["replaced"][:12],
                              "note": "Shown once. The old key, its sessions and its feed URL stopped working."})
 
+        def _admin_object(self) -> dict[str, Any] | None:
+            """The JSON object in the request body, or a 400 sent and None."""
+            raw = self._body(MB)
+            if raw is None:
+                return None
+            try:
+                body = json.loads(raw or b"{}")
+            except (json.JSONDecodeError, UnicodeDecodeError):
+                body = None
+            if not isinstance(body, dict):
+                self._json(400, {"error": "the body must be a JSON object"})
+                return None
+            return body
+
+        def _admin_issue_key(self) -> None:
+            if not self._need_admin():
+                return
+            body = self._admin_object()
+            if body is None:
+                return
+            customer, plan, ref = body.get("customer"), body.get("plan", "standard"), body.get("ref")
+            if not isinstance(customer, str) or not customer.strip() or len(customer) > 200:
+                self._json(400, {"error": "customer is required (a string of at most 200 characters)"})
+                return
+            if not isinstance(plan, str) or not plan.strip() or len(plan) > 50:
+                self._json(400, {"error": "plan must be a string of at most 50 characters"})
+                return
+            if ref is not None and (not isinstance(ref, str) or not ref.strip() or len(ref) > 200):
+                self._json(400, {"error": "ref must be a string of at most 200 characters"})
+                return
+            raw = store.issue_key(customer.strip(), plan=plan.strip(), provider="invoice",
+                                  provider_ref=ref.strip() if ref else None)
+            key_hash = _hash_key(raw)
+            _log(f"admin: key issued ({key_hash[:12]}) plan={plan.strip()}")
+            self._json(200, {"ok": True, "key": raw, "customer": customer.strip(), "plan": plan.strip(),
+                             "provider": "invoice", "ref": ref.strip() if ref else None,
+                             "key_hash": key_hash, "key_hash_prefix": key_hash[:12],
+                             "note": "Shown once. Only its hash is stored; it cannot be recovered."})
+
+        def _admin_list_keys(self) -> None:
+            if not self._need_admin():
+                return
+            active_only = (self._route()[1].get("active") or [""])[0].lower() in ("1", "true", "yes")
+            self._json(200, store.list_keys(include_revoked=not active_only))
+
+        def _admin_revoke_key(self) -> None:
+            if not self._need_admin():
+                return
+            body = self._admin_object()
+            if body is None:
+                return
+            token, key_hash = body.get("token"), body.get("key_hash")
+            if isinstance(token, str) and token.strip() and key_hash is None:
+                target = _hash_key(token.strip())  # exact: a raw key never acts as a pattern
+            elif isinstance(key_hash, str) and token is None and re.fullmatch(r"[0-9a-f]{8,64}", key_hash):
+                target = key_hash  # full hash or a prefix of 8+ hex characters
+            else:
+                self._json(400, {"error": "pass token (the raw key) or key_hash (8-64 lowercase hex characters)"})
+                return
+            n = store.revoke_key(target)
+            _log(f"admin: {n} key(s) revoked ({target[:12]})")
+            self._json(200, {"ok": True, "revoked": n})
+
         def _sample_run(self, red) -> dict[str, Any] | None:
             """The run /sample shows: the configured one if it is open and its study public, else the first
             open run of a public study, preferring one where harm was observed."""
@@ -1913,6 +1978,10 @@ def make_handler(store: Store, api_key: str | None = None, billing: dict[str, An
                 self._pro_replace_key()
             elif path == "/admin/keys/replace":
                 self._admin_replace_key()
+            elif path == "/admin/keys":
+                self._admin_issue_key()
+            elif path == "/admin/keys/revoke":
+                self._admin_revoke_key()
             elif path == "/private/vault":
                 self._vault_upload()
             else:

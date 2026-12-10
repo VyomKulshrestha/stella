@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import secrets
 import sys
 from pathlib import Path
@@ -624,11 +625,24 @@ def cmd_verify_seal(args) -> int:
 
 
 def cmd_issue_key(args) -> int:
-    from blackbox.hosted import Store
+    if args.url:
+        from blackbox import client
 
-    store = Store(args.db)
-    raw = store.issue_key(args.customer, plan=args.plan, provider="invoice", provider_ref=args.ref)
-    store.close()
+        admin = client.read_key("STELLA_ADMIN_KEY", args.admin_key_file)
+        body = {"customer": args.customer, "plan": args.plan}
+        if args.ref:
+            body["ref"] = args.ref
+        status, out = client.post_json(f"{args.url.rstrip('/')}/admin/keys", body, admin)
+        if status != 200:
+            print(f"error: {status} {out.get('error')}", file=sys.stderr)
+            return 1
+        raw = out["key"]
+    else:
+        from blackbox.hosted import Store
+
+        store = Store(args.db)
+        raw = store.issue_key(args.customer, plan=args.plan, provider="invoice", provider_ref=args.ref)
+        store.close()
     print(f"issued a {args.plan} key for {args.customer}. Shown once -- hand it to the customer and "
           "do not keep it yourself (only its hash is stored):")
     print(f"\n  {raw}\n")
@@ -637,11 +651,24 @@ def cmd_issue_key(args) -> int:
 
 
 def cmd_revoke_key(args) -> int:
-    from blackbox.hosted import Store
+    if args.url:
+        from blackbox import client
 
-    store = Store(args.db)
-    n = store.revoke_key(args.token)
-    store.close()
+        admin = client.read_key("STELLA_ADMIN_KEY", args.admin_key_file)
+        # the server takes a raw key or a hash prefix; a prefix of the hash (what `keys` prints) is hex
+        is_hash = re.fullmatch(r"[0-9a-f]{8,64}", args.token) is not None
+        status, out = client.post_json(f"{args.url.rstrip('/')}/admin/keys/revoke",
+                                       {"key_hash" if is_hash else "token": args.token}, admin)
+        if status != 200:
+            print(f"error: {status} {out.get('error')}", file=sys.stderr)
+            return 1
+        n = out["revoked"]
+    else:
+        from blackbox.hosted import Store
+
+        store = Store(args.db)
+        n = store.revoke_key(args.token)
+        store.close()
     if n:
         print(f"revoked {n} key(s)")
         return 0
@@ -651,11 +678,22 @@ def cmd_revoke_key(args) -> int:
 
 
 def cmd_keys(args) -> int:
-    from blackbox.hosted import Store
+    if args.url:
+        from blackbox import client
 
-    store = Store(args.db)
-    rows = store.list_keys(include_revoked=not args.active_only)
-    store.close()
+        admin = client.read_key("STELLA_ADMIN_KEY", args.admin_key_file)
+        status, out = client.get_json(f"{args.url.rstrip('/')}/admin/keys" + ("?active=1" if args.active_only else ""),
+                                      admin)
+        if status != 200:
+            print(f"error: {status} {out.get('error') if isinstance(out, dict) else out}", file=sys.stderr)
+            return 1
+        rows = out
+    else:
+        from blackbox.hosted import Store
+
+        store = Store(args.db)
+        rows = store.list_keys(include_revoked=not args.active_only)
+        store.close()
     if not rows:
         print("no keys issued")
         return 0
@@ -992,6 +1030,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("issue-key", help="mint an access key for a customer (B2B / invoice path)")
     p.add_argument("--db", default="studies.db", help="sqlite store path (same store the leaderboard serves)")
+    p.add_argument("--url", help="server base URL instead of --db (admin key in $STELLA_ADMIN_KEY)")
+    p.add_argument("--admin-key-file")
     p.add_argument("--customer", required=True, help="customer name or email, for your records")
     p.add_argument("--plan", default="standard")
     p.add_argument("--ref", help="your invoice or PO number (optional)")
@@ -1000,10 +1040,15 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("revoke-key", help="revoke an access key by raw key, key-hash prefix, or order ref")
     p.add_argument("token")
     p.add_argument("--db", default="studies.db")
+    p.add_argument("--url", help="server base URL instead of --db (admin key in $STELLA_ADMIN_KEY); takes the raw "
+                                 "key or a key-hash prefix of 8+ characters")
+    p.add_argument("--admin-key-file")
     p.set_defaults(func=cmd_revoke_key)
 
     p = sub.add_parser("keys", help="list issued access keys (hashes only, never the raw keys)")
     p.add_argument("--db", default="studies.db")
+    p.add_argument("--url", help="server base URL instead of --db (admin key in $STELLA_ADMIN_KEY)")
+    p.add_argument("--admin-key-file")
     p.add_argument("--active-only", action="store_true")
     p.set_defaults(func=cmd_keys)
 

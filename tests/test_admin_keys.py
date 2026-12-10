@@ -1,0 +1,134 @@
+"""Issuing, listing and revoking access keys over HTTP, as the admin."""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from blackbox.cli import main
+from blackbox.hosted import Store
+
+from pro_fixtures import ADMIN, Server, cookie_from
+
+AH = {"X-API-Key": ADMIN}
+
+
+@pytest.fixture
+def server(tmp_path):
+    store = Store(tmp_path / "k" / "studies.db")
+    srv = Server(store)
+    yield srv
+    srv.close()
+    store.close()
+
+
+def _post(server, path, obj, headers=AH):
+    raw = obj if isinstance(obj, bytes) else json.dumps(obj).encode()
+    status, body, _ = server.request("POST", path, raw, headers)
+    return status, json.loads(body)
+
+
+def test_issue_opens_private_and_list_hides_the_raw_key(server):
+    status, out = _post(server, "/admin/keys", {"customer": "Acme", "plan": "pro", "ref": "PO-17"})
+    assert status == 200 and out["customer"] == "Acme" and out["plan"] == "pro" and out["ref"] == "PO-17"
+    key = out["key"]
+    assert server.get("/private", {"X-API-Key": key})[0] == 200
+
+    status, body = server.get("/admin/keys", AH)
+    assert status == 200 and key.encode() not in body
+    rows = json.loads(body)
+    row = next(r for r in rows if r["key_hash"] == out["key_hash"])
+    assert row["customer"] == "Acme" and row["status"] == "active" and row["provider_ref"] == "PO-17"
+    assert "key" not in row
+
+    status, body = server.get("/admin/keys?active=1", AH)
+    assert [r["key_hash"] for r in json.loads(body)] == [out["key_hash"]]
+
+
+def test_revoke_by_token_and_by_hash_ends_the_key_and_its_sessions(server):
+    first = _post(server, "/admin/keys", {"customer": "a"})[1]
+    second = _post(server, "/admin/keys", {"customer": "b"})[1]
+    other = _post(server, "/admin/keys", {"customer": "c"})[1]
+    reference_status, reference_body = server.get("/private", {"X-API-Key": "stella_never-issued"})
+
+    cookie = {}
+    for key in (first["key"], second["key"]):
+        status, _, headers = server.login(key)
+        assert status == 303
+        cookie[key] = {"Cookie": cookie_from(headers)[0]}
+        assert server.get("/private", cookie[key])[0] == 200
+
+    assert _post(server, "/admin/keys/revoke", {"token": first["key"]}) == (200, {"ok": True, "revoked": 1})
+    assert _post(server, "/admin/keys/revoke", {"key_hash": second["key_hash"][:12]}) == (200, {"ok": True, "revoked": 1})
+    assert _post(server, "/admin/keys/revoke", {"token": first["key"]}) == (200, {"ok": True, "revoked": 0})
+
+    for key in (first["key"], second["key"]):
+        # the same rejection any invalid key gets, with the key or with its old browser session
+        assert server.get("/private", {"X-API-Key": key}) == (reference_status, reference_body)
+        assert server.get("/private", cookie[key])[0] != 200
+    assert server.store.db.execute("SELECT COUNT(*) FROM sessions WHERE key_hash IN (?,?)",
+                                   (first["key_hash"], second["key_hash"])).fetchone()[0] == 0
+    assert server.get("/private", {"X-API-Key": other["key"]})[0] == 200
+
+
+def test_revoke_never_treats_input_as_a_pattern(server):
+    out = _post(server, "/admin/keys", {"customer": "a"})[1]
+    for body in ({"token": "%"}, {"token": "%%%%%%%%"}, {"key_hash": "%%%%%%%%"}, {"key_hash": "abc"}, {"key_hash": ""}):
+        assert _post(server, "/admin/keys/revoke", body)[0] in (200, 400)
+    assert server.get("/private", {"X-API-Key": out["key"]})[0] == 200
+
+
+def test_only_the_admin_key_may_call_the_routes(server):
+    issued = _post(server, "/admin/keys", {"customer": "a"})[1]["key"]
+    asked = [("POST", "/admin/keys", b'{"customer": "x"}'), ("GET", "/admin/keys", None),
+             ("POST", "/admin/keys/revoke", b'{"token": "stella_x"}')]
+    reference = server.request("POST", "/admin/keys/replace", b'{"ref": "x"}')[:2]
+    for headers in ({}, {"X-API-Key": issued}, {"X-API-Key": "wrong"}):
+        assert server.request("POST", "/admin/keys/replace", b'{"ref": "x"}', headers)[:2] == reference
+        for method, path, body in asked:
+            status, out, _ = server.request(method, path, body, headers)
+            assert (status, out) == (403, reference[1]), (method, path, headers)
+    assert [r["customer"] for r in json.loads(server.get("/admin/keys", AH)[1])] == ["a"]
+    assert server.get("/private", {"X-API-Key": issued})[0] == 200
+
+
+@pytest.mark.parametrize("path,body", [
+    ("/admin/keys", b"not json"), ("/admin/keys", b"[]"), ("/admin/keys", b"null"), ("/admin/keys", b"{}"),
+    ("/admin/keys", b'{"customer": ""}'), ("/admin/keys", b'{"customer": 5}'),
+    ("/admin/keys", b'{"customer": "a", "plan": 3}'), ("/admin/keys", b'{"customer": "a", "ref": []}'),
+    ("/admin/keys/revoke", b"not json"), ("/admin/keys/revoke", b"null"), ("/admin/keys/revoke", b"{}"),
+    ("/admin/keys/revoke", b'{"token": ""}'), ("/admin/keys/revoke", b'{"token": 7}'),
+    ("/admin/keys/revoke", b'{"key_hash": "xyz"}'), ("/admin/keys/revoke", b'{"token": "a", "key_hash": "abcdef01"}'),
+])
+def test_bad_bodies_are_400(server, path, body):
+    status, out, _ = server.request("POST", path, body, AH)
+    assert status == 400 and "error" in json.loads(out)
+    assert server.get("/admin/keys", AH)[1] == b"[]"
+
+
+def test_the_raw_key_is_not_logged(server, capsys):
+    key = _post(server, "/admin/keys", {"customer": "a"})[1]["key"]
+    _post(server, "/admin/keys/revoke", {"token": key})
+    seen = capsys.readouterr()
+    assert key not in seen.out and key not in seen.err
+
+
+def test_cli_over_http(server, tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("STELLA_ADMIN_KEY", ADMIN)
+    url = f"http://127.0.0.1:{server.port}"
+    assert main(["issue-key", "--customer", "Acme", "--plan", "pro", "--url", url]) == 0
+    key = next(line.strip() for line in capsys.readouterr().out.splitlines() if line.strip().startswith("stella_"))
+    assert server.get("/private", {"X-API-Key": key})[0] == 200
+    assert main(["keys", "--url", url]) == 0
+    listing = capsys.readouterr().out
+    assert "Acme" in listing and key not in listing
+    assert main(["revoke-key", listing.split()[0], "--url", url]) == 0
+    assert main(["revoke-key", key, "--url", url]) == 1
+    assert server.get("/private", {"X-API-Key": key})[0] != 200
+    monkeypatch.setenv("STELLA_ADMIN_KEY", "wrong")
+    assert main(["keys", "--url", url]) == 1
+    # --db keeps working on a local store
+    db = tmp_path / "local.db"
+    assert main(["issue-key", "--customer", "L", "--db", str(db)]) == 0
+    assert main(["keys", "--db", str(db)]) == 0
