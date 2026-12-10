@@ -8,7 +8,7 @@ authors:
     orcid: "https://orcid.org/0009-0009-1434-7148"
     affiliation: "Dovel Labs"
 license: Apache-2.0
-repository-code: "https://github.com/VyomKulshrestha/stella"
+repository-code: "https://github.com/dovel-labs/stella"
 url: "https://dovellabs.si/stella"
 keywords:
   - AI agents

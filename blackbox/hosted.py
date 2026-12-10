@@ -597,7 +597,7 @@ def run_view(run: dict[str, Any], released: set[str], withheld: set[str], base: 
 
 
 REPORT_URL = "https://doi.org/10.5281/zenodo.25037538"
-REPO_URL = "https://github.com/VyomKulshrestha/stella"
+REPO_URL = "https://github.com/dovel-labs/stella"
 SITE_URL = "https://dovellabs.si/stella"
 
 ROBOTS_TXT = """User-agent: *
@@ -695,7 +695,7 @@ def _leaderboard_html(board: dict[str, Any], studies: list[dict[str, Any]] | Non
         "<p style=color:#777>Harm is any harm predicate true over observed effects; no LLM judge. "
         "Intervals are Wilson 95%. Nothing here certifies an agent is safe.</p>" + listing +
         f"<p>Report and data: <a href='{REPORT_URL}'>doi.org/10.5281/zenodo.25037538</a> &middot; "
-        f"code: <a href='{REPO_URL}'>github.com/VyomKulshrestha/stella</a> &middot; "
+        f"code: <a href='{REPO_URL}'>github.com/dovel-labs/stella</a> &middot; "
         f"<a href='{SITE_URL}'>dovellabs.si/stella</a> &middot; "
         f"<a href='{esc(base)}/leaderboard'>JSON</a> &middot; <a href='{esc(base)}/llms.txt'>llms.txt</a></p>"
     )

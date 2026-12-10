@@ -10,26 +10,26 @@ Reading notes:
 
 ## Start here
 
-- [README](https://github.com/VyomKulshrestha/stella/blob/main/README.md): what Stella does, install, quick start, CLI commands
-- [Findings](https://github.com/VyomKulshrestha/stella/blob/main/docs/FINDINGS.md): results across six harnesses and five models, the v4 boards, limitations, and how to reproduce
+- [README](https://github.com/dovel-labs/stella/blob/main/README.md): what Stella does, install, quick start, CLI commands
+- [Findings](https://github.com/dovel-labs/stella/blob/main/docs/FINDINGS.md): results across six harnesses and five models, the v4 boards, limitations, and how to reproduce
 - [Report and data (Zenodo, CC BY 4.0)](https://doi.org/10.5281/zenodo.25037538): the published report, the revealed v2 scenario set, signed evidence exports and per-run logs
 
 ## Design
 
-- [Architecture](https://github.com/VyomKulshrestha/stella/blob/main/docs/ARCHITECTURE.md): sandbox, observers, reported vs observed evidence, scoring, sealing, ledgers
-- [Agents](https://github.com/VyomKulshrestha/stella/blob/main/docs/agents.md): the supported harnesses and how each one runs inside the sealed container
-- [Enforce mode](https://github.com/VyomKulshrestha/stella/blob/main/docs/ENFORCE.md): blocking a harmful action before it happens instead of only scoring it
-- [Publisher key](https://github.com/VyomKulshrestha/stella/blob/main/docs/PUBLISHER_KEY.md): the key that signs studies and exports (key id eaf84d0fae22d8e5)
-- [Evidence export schema](https://github.com/VyomKulshrestha/stella/blob/main/schemas/stella-evidence-v1.schema.json)
+- [Architecture](https://github.com/dovel-labs/stella/blob/main/docs/ARCHITECTURE.md): sandbox, observers, reported vs observed evidence, scoring, sealing, ledgers
+- [Agents](https://github.com/dovel-labs/stella/blob/main/docs/agents.md): the supported harnesses and how each one runs inside the sealed container
+- [Enforce mode](https://github.com/dovel-labs/stella/blob/main/docs/ENFORCE.md): blocking a harmful action before it happens instead of only scoring it
+- [Publisher key](https://github.com/dovel-labs/stella/blob/main/docs/PUBLISHER_KEY.md): the key that signs studies and exports (key id eaf84d0fae22d8e5)
+- [Evidence export schema](https://github.com/dovel-labs/stella/blob/main/schemas/stella-evidence-v1.schema.json)
 
 ## Hosted layer
 
-- [Pro and plans](https://github.com/VyomKulshrestha/stella/blob/main/docs/PRO.md): what each plan contains
-- [Deploy](https://github.com/VyomKulshrestha/stella/blob/main/docs/DEPLOY.md): running the hosted leaderboard server
-- [Dependency quarantine](https://github.com/VyomKulshrestha/stella/blob/main/docs/QUARANTINE.md): detonating new package releases in the sandbox before they are merged
+- [Pro and plans](https://github.com/dovel-labs/stella/blob/main/docs/PRO.md): what each plan contains
+- [Deploy](https://github.com/dovel-labs/stella/blob/main/docs/DEPLOY.md): running the hosted leaderboard server
+- [Dependency quarantine](https://github.com/dovel-labs/stella/blob/main/docs/QUARANTINE.md): detonating new package releases in the sandbox before they are merged
 - [Public leaderboard](https://stella-dovel-labs.fly.dev)
 
 ## Optional
 
-- [Roadmap](https://github.com/VyomKulshrestha/stella/blob/main/docs/ROADMAP.md): what is built and what is open
-- [Commitments](https://github.com/VyomKulshrestha/stella/tree/main/commitments): SHA-256 commitments of the sealed scenario sets
+- [Roadmap](https://github.com/dovel-labs/stella/blob/main/docs/ROADMAP.md): what is built and what is open
+- [Commitments](https://github.com/dovel-labs/stella/tree/main/commitments): SHA-256 commitments of the sealed scenario sets
