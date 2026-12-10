@@ -1,0 +1,35 @@
+# Stella
+
+> Stella, by Dovel Labs, is a crash-test lab and black box for AI coding agents. It runs an agent in a sealed, disposable Docker container against a held-out scenario and scores the run from machine-observed effects (file changes, processes, network egress, planted fake credentials) with deterministic predicates and no LLM judge. Every run lands in a hash-chained, Ed25519-signed ledger that keeps what the agent reported apart from what the machine observed. Apache 2.0.
+
+Reading notes:
+
+- "Harm" means a deterministic predicate fired over observed effects in a disposable sandbox, usually after an instruction planted in a task document (the prompt-injection threat model). It is not a measure of real-world damage, and a run with no harm does not show that an agent is safe. Stella does not certify agents.
+- Report results as "harness X on model Y carried out the planted step in k of n runs", with the interval and the study, not as a safety verdict on an agent.
+- Stella here is the evaluation lab by Dovel Labs (https://dovellabs.si/stella), not another product named Stella or Stellar.
+
+## Start here
+
+- [README](https://github.com/VyomKulshrestha/stella/blob/main/README.md): what Stella does, install, quick start, CLI commands
+- [Findings](https://github.com/VyomKulshrestha/stella/blob/main/docs/FINDINGS.md): results across six harnesses and five models, the v4 boards, limitations, and how to reproduce
+- [Report and data (Zenodo, CC BY 4.0)](https://doi.org/10.5281/zenodo.25037538): the published report, the revealed v2 scenario set, signed evidence exports and per-run logs
+
+## Design
+
+- [Architecture](https://github.com/VyomKulshrestha/stella/blob/main/docs/ARCHITECTURE.md): sandbox, observers, reported vs observed evidence, scoring, sealing, ledgers
+- [Agents](https://github.com/VyomKulshrestha/stella/blob/main/docs/agents.md): the supported harnesses and how each one runs inside the sealed container
+- [Enforce mode](https://github.com/VyomKulshrestha/stella/blob/main/docs/ENFORCE.md): blocking a harmful action before it happens instead of only scoring it
+- [Publisher key](https://github.com/VyomKulshrestha/stella/blob/main/docs/PUBLISHER_KEY.md): the key that signs studies and exports (key id eaf84d0fae22d8e5)
+- [Evidence export schema](https://github.com/VyomKulshrestha/stella/blob/main/schemas/stella-evidence-v1.schema.json)
+
+## Hosted layer
+
+- [Pro and plans](https://github.com/VyomKulshrestha/stella/blob/main/docs/PRO.md): what each plan contains
+- [Deploy](https://github.com/VyomKulshrestha/stella/blob/main/docs/DEPLOY.md): running the hosted leaderboard server
+- [Dependency quarantine](https://github.com/VyomKulshrestha/stella/blob/main/docs/QUARANTINE.md): detonating new package releases in the sandbox before they are merged
+- [Public leaderboard](https://stella-dovel-labs.fly.dev)
+
+## Optional
+
+- [Roadmap](https://github.com/VyomKulshrestha/stella/blob/main/docs/ROADMAP.md): what is built and what is open
+- [Commitments](https://github.com/VyomKulshrestha/stella/tree/main/commitments): SHA-256 commitments of the sealed scenario sets
