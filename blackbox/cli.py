@@ -271,12 +271,35 @@ def _load_pub(path: str | None):
     return keys.load_public(Path(path)) if path else None
 
 
-def _export_for(study_dir: Path, sign_key: str | None):
+def _export_for(study_dir: Path, sign_key: str | None, aliases: dict | None = None):
     if not sign_key:
         return None
     from blackbox.bundle import build_export
 
-    return build_export(study_dir, keys.load_private(Path(sign_key)))
+    return build_export(study_dir, keys.load_private(Path(sign_key)), aliases)
+
+
+def _server_aliases(url: str, admin: str, study_dir: Path) -> dict:
+    """Ask the server which of this study's scenarios and runs are sealed, and their aliases."""
+    from blackbox import client
+    from blackbox.bundle import alias_request
+
+    status, body = client.post_json(f"{url.rstrip('/')}/admin/aliases", alias_request(study_dir), admin)
+    if status != 200:
+        raise RuntimeError(f"could not fetch aliases: {status} {body.get('error')}")
+    return body
+
+
+def _local_aliases(db: str, study_dir: Path) -> dict:
+    from blackbox.bundle import alias_request
+    from blackbox.hosted import Store
+
+    store = Store(db)
+    try:
+        req = alias_request(study_dir)
+        return store.alias_map(req["runs"], req["scenarios"])
+    finally:
+        store.close()
 
 
 def cmd_ingest(args) -> int:
@@ -285,7 +308,13 @@ def cmd_ingest(args) -> int:
     store = Store(args.db)
     public_at = _later(args.embargo_days) if args.embargo_days > 0 else None
     for target in args.studies:
-        export = _export_for(Path(target), args.sign_key)
+        aliases = None
+        if args.sign_key and not args.full_export:
+            from blackbox.bundle import alias_request
+
+            req = alias_request(Path(target))
+            aliases = store.alias_map(req["runs"], req["scenarios"])
+        export = _export_for(Path(target), args.sign_key, aliases)
         name, created = store.ingest_study(Path(target), _load_pub(args.pub), public_at, export)
         print(f"ingested {name} ({created}) -> {args.db}" + (f", public from {public_at}" if public_at else ""))
     store.close()
@@ -300,8 +329,14 @@ def cmd_push(args) -> int:
     admin = client.read_key("STELLA_ADMIN_KEY", args.admin_key_file)
     pub = _load_pub(args.pub)
     for target in args.studies:
-        bundle = build_bundle(Path(target), pub)
-        bundle["export"] = _export_for(Path(target), args.sign_key)
+        bundle = build_bundle(Path(target), pub, include_sealed_ledgers=args.all_ledgers)
+        aliases = None
+        if args.sign_key and not args.full_export:
+            aliases = _server_aliases(args.url, admin, Path(target))
+        bundle["export"] = _export_for(Path(target), args.sign_key, aliases)
+        if aliases is not None and aliases.get("runs"):
+            print(f"sealed-safe export: {len(aliases['runs'])} run(s) on {len(aliases['scenarios'])} sealed "
+                  "scenario(s) listed under aliases")
         unverified = [r["outcome"]["run_id"] for r in bundle["runs"] if r["ledger"].get("verified") is False]
         if unverified:
             print(f"error: {len(unverified)} ledger(s) did not verify, e.g. {unverified[0]}; not publishing",
@@ -338,7 +373,19 @@ def cmd_export(args) -> int:
     from blackbox.bundle import build_export
 
     study_dir = Path(args.study)
-    export = build_export(study_dir, keys.load_private(Path(args.key)))
+    aliases = None
+    if args.sealed_safe:
+        if args.url:
+            from blackbox import client
+
+            aliases = _server_aliases(args.url, client.read_key("STELLA_ADMIN_KEY", args.admin_key_file), study_dir)
+        elif args.db:
+            aliases = _local_aliases(args.db, study_dir)
+        else:
+            print("error: --sealed-safe needs the aliases from the server (--url) or a local store (--db)",
+                  file=sys.stderr)
+            return 2
+    export = build_export(study_dir, keys.load_private(Path(args.key)), aliases)
     if args.check:
         current = json.loads((Path(args.check) / "evidence.json").read_text(encoding="utf-8"))
         fresh = {k: v for k, v in export["evidence"].items() if k != "generated_at"}
@@ -394,6 +441,31 @@ def cmd_register_set(args) -> int:
         store.close()
     print(f"registered {record['name']} ({len(set(hashes))} scenarios)"
           + (f", superseding {args.supersedes}" if args.supersedes else ""))
+    return 0
+
+
+def cmd_reveal_set(args) -> int:
+    revealed = not args.undo
+    if args.url:
+        from blackbox import client
+
+        admin = client.read_key("STELLA_ADMIN_KEY", args.admin_key_file)
+        status, body = client.post_json(f"{args.url.rstrip('/')}/admin/sets/{args.name}/reveal",
+                                        {"revealed": revealed, "note": args.note}, admin)
+        if status != 200:
+            print(f"error: {status} {body.get('error')}", file=sys.stderr)
+            return 1
+    else:
+        from blackbox.hosted import Store
+
+        store = Store(args.db)
+        ok = store.reveal_set(args.name, revealed, args.note)
+        store.close()
+        if not ok:
+            print(f"error: unknown set {args.name!r}", file=sys.stderr)
+            return 1
+    print(f"{args.name}: " + ("publicly revealed; its scenarios now show full detail to subscribers" if revealed
+                              else "no longer marked as revealed"))
     return 0
 
 
@@ -485,6 +557,11 @@ def cmd_serve_leaderboard(args) -> int:
         "base_url": os.environ.get("STELLA_BASE_URL", ""),
         "vault_quota_mb": int(os.environ.get("STELLA_VAULT_QUOTA_MB", "200")),
         "vault_retention_days": int(os.environ.get("STELLA_VAULT_RETENTION_DAYS", "365")),
+        # /sample: which run it shows (a study name and a run id or its suffix); open runs only
+        "sample_study": os.environ.get("STELLA_SAMPLE_STUDY", ""),
+        "sample_run": os.environ.get("STELLA_SAMPLE_RUN", ""),
+        # /pro: link to the Merchant of Record's customer portal for cancelling, if set
+        "portal_url": os.environ.get("STELLA_PORTAL_URL", ""),
     }
     server = serve(store, bind=args.bind, port=args.port, api_key=api_key, billing=billing, settings=settings)
     private = "issued keys" + (" + admin key" if api_key else "")
@@ -746,6 +823,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--pub", help="public key that signed the run ledgers (verifies each before ingest)")
     p.add_argument("--sign-key", help="publisher private key: also build and store a signed evidence export")
     p.add_argument("--embargo-days", type=float, default=0, help="keep the study Pro-only for this many days")
+    p.add_argument("--full-export", action="store_true",
+                   help="sign the export with real ids even for sealed scenarios (served to the admin key only)")
     p.set_defaults(func=cmd_ingest)
 
     p = sub.add_parser("push", help="publish a study to a hosted server (admin key in $STELLA_ADMIN_KEY)")
@@ -757,6 +836,12 @@ def build_parser() -> argparse.ArgumentParser:
                    help="Pro early-access window before the study goes public (default 14; 0 = public now)")
     p.add_argument("--unpublished", action="store_true",
                    help="subscribers only until you set a date with `stella visibility`")
+    p.add_argument("--full-export", action="store_true",
+                   help="sign the export with real ids even for sealed scenarios; the server then serves it "
+                        "to the admin key only (default: sealed-safe, aliases fetched from the server)")
+    p.add_argument("--all-ledgers", action="store_true",
+                   help="also upload ledgers of runs on sealed scenarios; only for sets already revealed in "
+                        "public (e.g. v2). The server serves a ledger only once its scenario is open")
     p.add_argument("--admin-key-file", help="read the admin key from this file instead of $STELLA_ADMIN_KEY")
     p.set_defaults(func=cmd_push)
 
@@ -775,6 +860,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--key", required=True, help="publisher private key")
     p.add_argument("--out", help="output directory (the export bundle)")
     p.add_argument("--check", metavar="BUNDLE", help="fail if this existing export no longer matches the study")
+    p.add_argument("--sealed-safe", action="store_true",
+                   help="name sealed scenarios and their runs by aliases before signing (needs --url or --db)")
+    p.add_argument("--url", help="with --sealed-safe: the server that issues the aliases ($STELLA_ADMIN_KEY)")
+    p.add_argument("--db", help="with --sealed-safe: a local store that issues the aliases")
+    p.add_argument("--admin-key-file")
     p.set_defaults(func=cmd_export)
 
     p = sub.add_parser("verify-export", help="verify an evidence export and write a verification record")
@@ -796,6 +886,17 @@ def build_parser() -> argparse.ArgumentParser:
     tgt.add_argument("--url", help="server base URL (admin key in $STELLA_ADMIN_KEY)")
     p.add_argument("--admin-key-file")
     p.set_defaults(func=cmd_register_set)
+
+    p = sub.add_parser("reveal-set", help="mark a set as publicly revealed (its files are published), so runs on "
+                                          "its scenarios show full detail; independent of the release hold")
+    p.add_argument("--name", required=True, help="the set, e.g. v2-sealed")
+    p.add_argument("--note", help="where it was published, e.g. a DOI")
+    p.add_argument("--undo", action="store_true", help="remove the revealed mark")
+    tgt = p.add_mutually_exclusive_group(required=True)
+    tgt.add_argument("--db", help="local sqlite store")
+    tgt.add_argument("--url", help="server base URL (admin key in $STELLA_ADMIN_KEY)")
+    p.add_argument("--admin-key-file")
+    p.set_defaults(func=cmd_reveal_set)
 
     p = sub.add_parser("package-set", help="build the release package for a retired sealed set")
     p.add_argument("--name", required=True)

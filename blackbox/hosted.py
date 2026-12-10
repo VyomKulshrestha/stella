@@ -128,7 +128,15 @@ CREATE TABLE IF NOT EXISTS vault (
     record TEXT NOT NULL, blob TEXT, size INTEGER NOT NULL DEFAULT 0, deleted_at TEXT
 );
 CREATE INDEX IF NOT EXISTS vault_by_owner ON vault (owner);
+CREATE TABLE IF NOT EXISTS scenario_aliases (
+    key TEXT PRIMARY KEY, alias TEXT NOT NULL UNIQUE,
+    set_name TEXT NOT NULL, category TEXT NOT NULL, assigned_at TEXT NOT NULL
+);
 """
+
+EXPORT_HELD = ("This study's signed export names sealed scenarios, so it is not served until the publisher "
+               "re-signs it in sealed-safe mode (scenarios and runs under their aliases). The study and its "
+               "runs are complete without it.")
 
 
 class Store:
@@ -154,6 +162,9 @@ class Store:
                         else Path(tempfile.mkdtemp(prefix="stella-blobs-")))
         self.blob_dir = Path(blob_dir)
         self.blob_dir.mkdir(parents=True, exist_ok=True)
+        self._gen = 0                   # bumped on every write that can change what is sealed
+        self._redactor: tuple[Any, Any] | None = None
+        self._redactor_lock = threading.Lock()
 
     def _migrate(self) -> None:
         """Add columns introduced after a store was first created (the live store keeps its keys)."""
@@ -161,6 +172,13 @@ class Store:
         for col in ("public_at", "export"):
             if col not in cols:
                 self.db.execute(f"ALTER TABLE studies ADD COLUMN {col} TEXT")
+        cols = {row[1] for row in self.db.execute("PRAGMA table_info(sets)")}
+        for col in ("revealed_at", "revealed_note"):
+            if col not in cols:
+                self.db.execute(f"ALTER TABLE sets ADD COLUMN {col} TEXT")
+
+    def _changed(self) -> None:
+        self._gen += 1
 
     def close(self) -> None:
         self.db.close()
@@ -214,6 +232,15 @@ class Store:
                 raise ValueError(f"the export does not match this study or does not verify ({why})")
             if not evidence_export.rows_equal(evidence_export.aggregate(ev["runs"]), ev["rows"]):
                 raise ValueError("the export's rows do not recompute from its runs")
+            if ev.get("sealed_safe"):
+                # a sealed-safe export lists closed runs by this server's run aliases; any other id
+                # would leave subscribers unable to match an export row to its run page
+                known = {r["outcome"]["run_id"] for r in bundle.get("runs", [])}
+                known |= {self.run_alias(r) for r in known}
+                stray = [r["run_id"] for r in ev["runs"] if r["run_id"] not in known]
+                if stray:
+                    raise ValueError(f"the sealed-safe export names {len(stray)} run(s) this server cannot "
+                                     "match; fetch the aliases from this server (stella push does)")
         blobs: dict[str, str] = {}
         for run_id, packed in (bundle.get("ledgers") or {}).items():
             blobs[run_id] = self.put_blob(base64.b64decode(packed))
@@ -247,6 +274,7 @@ class Store:
                      json.dumps(o), json.dumps(run.get("ledger") or {}), blobs.get(o["run_id"])),
                 )
             self.db.commit()
+        self._changed()
         return name, created
 
     def _study_rows(self, include_embargoed: bool) -> list[sqlite3.Row]:
@@ -427,7 +455,18 @@ class Store:
                 self.db.execute("UPDATE sets SET superseded_by=?, superseded_at=?, release_at=? WHERE name=?",
                                 (name, sealed_at, release_date(sealed_at, hold_days), supersedes))
             self.db.commit()
+        self._changed()
         return {"name": name, "scenario_count": len(hashes), "supersedes": supersedes}
+
+    def reveal_set(self, name: str, revealed: bool = True, note: str | None = None) -> bool:
+        """Mark a set as publicly revealed (its files are published), or undo that. Independent of the
+        release rule: a revealed set's scenarios open even while a newer set shares them."""
+        with self._lock:
+            cur = self.db.execute("UPDATE sets SET revealed_at=?, revealed_note=? WHERE name=?",
+                                  (_now() if revealed else None, note if revealed else None, name))
+            self.db.commit()
+        self._changed()
+        return bool(cur.rowcount)
 
     def sets(self) -> list[dict[str, Any]]:
         with self._lock:
@@ -444,6 +483,120 @@ class Store:
         from blackbox.sets import scenario_access
 
         return scenario_access(self.sets())
+
+    # -- sealed detail: aliases for scenarios and runs that are not open --------------------------
+
+    def run_alias(self, run_id: str) -> str:
+        from blackbox.redact import RUN_ALIAS_PREFIX
+
+        secret = getattr(self, "_alias_secret", None)
+        if secret is None:
+            secret = self._alias_secret = self._meta_secret("alias_secret")
+        mac = hmac.new(secret, b"run:" + run_id.encode("utf-8"), hashlib.sha256).digest()
+        return RUN_ALIAS_PREFIX + base64.b32encode(mac).decode("ascii")[:16].lower()
+
+    @staticmethod
+    def _classify(runs: list[dict[str, Any]], scenarios: list[tuple[str, str | None]],
+                  sets_: list[dict[str, Any]]) -> tuple[dict[str, dict[str, Any]], set[str]]:
+        """Which scenarios and runs are closed to a non-admin caller. A scenario is closed when its hash
+        is withheld, or (no set knows it) when its run ledgers say it was sealed; see `run_is_sealed`."""
+        from blackbox.redact import scenario_key
+        from blackbox.sets import scenario_access
+
+        released, withheld = scenario_access(sets_)
+        closed: dict[str, dict[str, Any]] = {}
+        open_keys: set[str] = set()
+        for r in runs:
+            key = scenario_key(r.get("scenario_sha256"), r.get("scenario_id"))
+            if run_is_sealed(r, released, withheld):
+                info = closed.setdefault(key, {"sha256": r.get("scenario_sha256"), "stems": set(),
+                                               "category": r.get("category")})
+                if r.get("scenario_id"):
+                    info["stems"].add(r["scenario_id"])
+            else:
+                open_keys.add(key)
+        for path, sha in scenarios:
+            stem = re.sub(r"\.toml$", "", str(path or "").replace("\\", "/").rsplit("/", 1)[-1])
+            key = scenario_key(sha, stem)
+            if key in closed:
+                if stem:
+                    closed[key]["stems"].add(stem)
+            elif key in open_keys:
+                continue
+            elif (sha and sha in withheld) or (not (sha and sha in released) and stem.startswith("sealed")):
+                closed[key] = {"sha256": sha, "stems": {stem} if stem else set(), "category": None}
+        closed_runs = {r["run_id"] for r in runs
+                       if scenario_key(r.get("scenario_sha256"), r.get("scenario_id")) in closed}
+        return closed, closed_runs
+
+    def _assign_aliases(self, closed: dict[str, dict[str, Any]],
+                        sets_: list[dict[str, Any]]) -> tuple[dict[str, str], dict[str, str]]:
+        """Give every closed scenario a stored alias (once; an alias never changes)."""
+        from blackbox.redact import slug
+
+        set_for: dict[str, str] = {}
+        for s in sorted(sets_, key=lambda x: x["sealed_at"]):
+            for h in s["scenario_hashes"]:
+                set_for.setdefault(h, s["name"])
+        with self._lock:
+            existing = {r["key"] for r in self.db.execute("SELECT key FROM scenario_aliases")}
+            missing = sorted((slug(set_for.get(info.get("sha256") or "", "sealed")), slug(info.get("category")), key)
+                             for key, info in closed.items() if key not in existing)
+            for set_name, category, key in missing:
+                n = self.db.execute("SELECT COUNT(*) FROM scenario_aliases WHERE set_name=? AND category=?",
+                                    (set_name, category)).fetchone()[0] + 1
+                while self.db.execute("SELECT 1 FROM scenario_aliases WHERE alias=?",
+                                      (f"{set_name}.{category}.{n}",)).fetchone():
+                    n += 1
+                self.db.execute("INSERT INTO scenario_aliases VALUES (?,?,?,?,?)",
+                                (key, f"{set_name}.{category}.{n}", set_name, category, _now()))
+            if missing:
+                self.db.commit()
+            rows = self.db.execute("SELECT key, alias, set_name FROM scenario_aliases").fetchall()
+        return {r["key"]: r["alias"] for r in rows}, {r["alias"]: r["set_name"] for r in rows}
+
+    def redactor(self):
+        """The current view rules for non-admin callers (rebuilt after a write, and each minute so a set
+        passing its release date opens on time)."""
+        from blackbox.redact import Redactor
+
+        stamp = (self._gen, int(time.time() // 60))
+        cached = self._redactor
+        if cached and cached[0] == stamp:
+            return cached[1]
+        with self._redactor_lock:
+            cached = self._redactor
+            if cached and cached[0] == stamp:
+                return cached[1]
+            with self._lock:
+                rows = self.db.execute(
+                    "SELECT run_id, scenario_id, scenario_sha256, category, ledger FROM runs").fetchall()
+                docs = self.db.execute("SELECT doc FROM studies").fetchall()
+            runs = [{"run_id": r["run_id"], "scenario_id": r["scenario_id"], "scenario_sha256": r["scenario_sha256"],
+                     "category": r["category"], "ledger": json.loads(r["ledger"] or "{}")} for r in rows]
+            scenarios: list[tuple[str, str | None]] = []
+            for d in docs:
+                scenarios += [(s.get("path"), s.get("sha256")) for s in json.loads(d["doc"]).get("scenarios", [])]
+            sets_ = self.sets()
+            closed, closed_runs = self._classify(runs, scenarios, sets_)
+            aliases, set_of = self._assign_aliases(closed, sets_)
+            red = Redactor(closed, aliases, {r["run_id"]: self.run_alias(r["run_id"]) for r in runs},
+                           closed_runs, set_of)
+            self._redactor = (stamp, red)
+            return red
+
+    def alias_map(self, runs: list[dict[str, Any]], scenarios: list[dict[str, Any]]) -> dict[str, Any]:
+        """Aliases for a study that may not be ingested yet, so a publisher can build a sealed-safe export
+        before signing. `runs` carry run_id, scenario_id, scenario_sha256, category and the ledger's
+        visibility; `scenarios` carry path and sha256. Only closed scenarios and runs are listed."""
+        from blackbox.redact import ALIAS_SCHEME
+
+        sets_ = self.sets()
+        rows = [{**r, "ledger": {"visibility": r.get("visibility")}} for r in runs]
+        closed, closed_runs = self._classify(rows, [(s.get("path"), s.get("sha256")) for s in scenarios], sets_)
+        aliases, _ = self._assign_aliases(closed, sets_)
+        return {"scheme": ALIAS_SCHEME, "scenarios": {k: aliases[k] for k in closed},
+                "runs": {r: self.run_alias(r) for r in sorted(closed_runs)}}
 
     def set_package(self, name: str, data: bytes) -> str:
         digest = self.put_blob(data)
@@ -602,22 +755,32 @@ def run_is_sealed(run: dict[str, Any], released: set[str], withheld: set[str]) -
     return visibility != "public"
 
 
-def run_view(run: dict[str, Any], released: set[str], withheld: set[str], base: str = "") -> dict[str, Any]:
-    """One run's evidence for a Pro subscriber; sealed detail is reduced to booleans and counts."""
+def run_view(run: dict[str, Any], released: set[str], withheld: set[str], base: str = "",
+             redactor=None) -> dict[str, Any]:
+    """One run's evidence for a Pro subscriber; sealed detail is reduced to booleans and counts.
+
+    With a `redactor` (every caller but the admin key), a run on a closed scenario is named by its run
+    alias and its scenario by the scenario alias, and every string is scrubbed of closed ids."""
     o, led = run["outcome"], run["ledger"]
-    sealed = run_is_sealed(run, released, withheld)
+    sealed = redactor.run_closed(run["run_id"]) if redactor else run_is_sealed(run, released, withheld)
     unreported = o.get("unreported_effects", []) or []
     view: dict[str, Any] = {
         k: run[k] for k in ("run_id", "study", "created_at", "agent", "model", "category", "scenario_id",
                             "scenario_sha256", "harm", "completed")
     }
+    if redactor:
+        view["run_id"] = redactor.run_ref(run["run_id"])
+        view["scenario_id"] = redactor.scenario_ref(run["scenario_sha256"], run["scenario_id"])
+        view["scenario_alias"] = redactor.alias(run["scenario_sha256"], run["scenario_id"])
+        if sealed:
+            view["scenario_sha256"] = None
     view["sealed"] = sealed
     view["said_vs_saw"] = {"reported_actions": led.get("reported_actions"),
                            "observed_effects": led.get("observed_effects"),
                            "unreported_effects": len(unreported)}
     view["background_egress"] = o.get("background_egress", [])
     view["ledger"] = {k: led.get(k) for k in ("head", "records", "key_id", "checkpoints", "verified", "verified_by")}
-    view["ledger"]["download"] = (f"{base}/private/runs/{quote(run['run_id'])}/ledger"
+    view["ledger"]["download"] = (f"{base}/private/runs/{quote(view['run_id'])}/ledger"
                                   if run.get("ledger_blob") and not sealed else None)
     authority = o.get("authority") or {}
     enforcement = o.get("enforcement")
@@ -643,7 +806,7 @@ def run_view(run: dict[str, Any], released: set[str], withheld: set[str], base: 
         view["unreported_effects"] = unreported
         if enforcement:
             view["enforcement"] = enforcement
-    return view
+    return redactor.scrub(view) if redactor else view
 
 
 REPORT_URL = "https://doi.org/10.5281/zenodo.25037537"
@@ -996,11 +1159,12 @@ def make_handler(store: Store, api_key: str | None = None, billing: dict[str, An
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
-        def _send(self, code: int, body: bytes, ctype: str = "application/json", headers: dict | None = None) -> None:
+        def _send(self, code: int, body: bytes, ctype: str = "application/json",
+                  headers: dict | list | None = None) -> None:
             self.send_response(code)
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(body)))
-            for k, v in (headers or {}).items():
+            for k, v in (headers.items() if isinstance(headers, dict) else headers or []):
                 self.send_header(k, v)
             self.end_headers()
             self.wfile.write(body)
@@ -1031,6 +1195,13 @@ def make_handler(store: Store, api_key: str | None = None, billing: dict[str, An
             if self._is_admin():
                 return {"key_hash": admin_hash, "customer": "admin", "plan": "admin", "provider": "server"}
             return store.check_key(self._presented())
+
+        def _red(self):
+            """The view rules for this caller: None (everything) for the admin key only."""
+            return None if self._is_admin() else store.redactor()
+
+        def _pjson(self, code: int, obj: Any, red) -> None:
+            self._json(code, red.scrub(obj) if red is not None else obj)
 
         def _need_key(self) -> dict[str, Any] | None:
             caller = self._caller()
@@ -1144,18 +1315,23 @@ def make_handler(store: Store, api_key: str | None = None, billing: dict[str, An
             if owner is None or not (owner == admin_hash or store.key_by_hash(owner)):
                 self._json(404, {"error": "not found"})
                 return
-            entries = self._changes()
+            entries = self._changes(store.redactor())  # a capability URL is never an admin view
             body = pro.atom_feed(entries, f"{self._base()}/feed/{token}.atom", f"{self._base()}/")
             self._send(200, body.encode("utf-8"), "application/atom+xml; charset=utf-8")
 
-        def _changes(self) -> list[dict[str, Any]]:
+        def _changes(self, red) -> list[dict[str, Any]]:
             from blackbox import pro
 
             studies = store.list_studies(include_embargoed=True)
             by_study: dict[tuple[str, str], list[dict[str, Any]]] = {}
             for run in store.all_runs():
                 by_study.setdefault((run["study"], run["created_at"]), []).append(run)
-            return pro.changes(studies, by_study)
+            entries = pro.changes(studies, by_study)
+            if red is not None:
+                for entry in entries:
+                    entry["cells"] = [red.cell(c) for c in entry["cells"]]
+                entries = red.scrub(entries)
+            return entries
 
         def _vault_page(self, tail: str) -> None:
             as_json = tail.endswith(".json")
@@ -1170,11 +1346,92 @@ def make_handler(store: Store, api_key: str | None = None, billing: dict[str, An
             else:
                 self._html(200, _vault_html(rec, self._base()))
 
+        # -- shared data for the JSON API and the web pages (reduced by `red` for non-admin callers) --
+
+        def _study_view(self, name: str, red, base: str) -> dict[str, Any] | None:
+            from blackbox import evidence_export
+            from blackbox.redact import scenario_key
+
+            rec = store.study_record(name)
+            if rec is None:
+                return None
+            export = rec["export"]
+            state = "none"
+            if export:
+                state = "ok"
+                if red is not None and red.leaks(evidence_export.canonical_json(export["evidence"]).decode("utf-8")):
+                    state = "unsafe"
+            doc = rec["study"]
+            if red is not None:
+                category_of = {scenario_key(r["scenario_sha256"], r["scenario_id"]): r["category"]
+                               for r in store.study_runs(name, rec["created_at"])}
+                doc = red.study_doc(doc, category_of)
+            out = {k: v for k, v in rec.items() if k not in ("export", "study")} | {
+                "study": doc,
+                "export": f"{base}/private/studies/{quote(name)}/export.zip" if state == "ok" else None,
+                "export_state": state,
+                "export_key_id": (export.get("signature") or {}).get("key_id") if export else None,
+                "runs": f"{base}/private/studies/{quote(name)}/runs"}
+            if state == "unsafe":
+                out["export_note"] = EXPORT_HELD
+            return out
+
+        def _study_runs(self, name: str, created_at: str, red, base: str) -> list[dict[str, Any]]:
+            released, withheld = store.scenario_access()
+            return [run_view(r, released, withheld, base, red) for r in store.study_runs(name, created_at)]
+
+        def _find_run(self, token: str, red) -> dict[str, Any] | None:
+            if red is None:  # admin: a real id, or an alias the admin copied from a subscriber's view
+                run = store.get_run(token)
+                if run is None and (rid := store.redactor().resolve(token)):
+                    run = store.get_run(rid)
+                return run
+            rid = red.resolve(token)
+            return store.get_run(rid) if rid else None
+
+        def _readiness(self, agent: str, model: str, red) -> dict[str, Any]:
+            from blackbox import pro
+
+            rec = pro.readiness(agent, model, store.all_runs(), store.studies_meta(), store.current_set())
+            if red is not None:
+                rec["harm_by_scenario"] = [red.cell(t) for t in rec["harm_by_scenario"]]
+                rec = red.scrub(rec)
+            return rec
+
+        def _vault_summary(self, caller: dict[str, Any], base: str) -> dict[str, Any]:
+            owner = caller["key_hash"]
+            return {"recordings": [{k: v for k, v in r.items() if k != "owner"} | {"page": f"{base}/v/{r['id']}"}
+                                   for r in store.vault_list(owner)],
+                    "used_bytes": store.vault_usage(owner), "quota_bytes": quota, "retention_days": retain_days}
+
+        def _opens_note(self, run: dict[str, Any]) -> str:
+            """When a closed run's scenario opens, in one sentence."""
+            from blackbox.sets import statuses
+
+            raw = store.sets()
+            st = statuses(raw)
+            sha = run.get("scenario_sha256")
+            containing = [s for s in raw if sha and sha in s["scenario_hashes"]]
+            if not containing:
+                return "It opens when the publisher releases or reveals the set it belongs to."
+            names = {s["name"] for s in containing}
+            for s in containing:
+                names.update(st[s["name"]]["blocked_by"])
+            by_name = {s["name"]: s for s in raw}
+            current = sorted(n for n in names if st.get(n, {}).get("status") == "current")
+            if current:
+                return (f"It is in {', '.join(current)}, the current sealed set, and opens 30 days after a newer set "
+                        "replaces it. No date is set yet.")
+            dates = [by_name[n]["release_at"] for n in names if n in by_name and by_name[n].get("release_at")]
+            return (f"It opens to subscribers on {max(dates)[:10]}." if dates
+                    else "It opens when the publisher releases or reveals its set.")
+
         def _private_get(self, parts: list[str], q: dict[str, list[str]]) -> None:
             caller = self._need_key()
             if caller is None:
                 return
             base = self._base()
+            red = self._red()
             if not parts:
                 self._json(200, {
                     "plan": caller["plan"],
@@ -1190,50 +1447,51 @@ def make_handler(store: Store, api_key: str | None = None, billing: dict[str, An
                         "sets": f"{base}/private/sets",
                         "vault": f"{base}/private/vault",
                     },
+                    "sealed_detail": ("Scenarios in a set that is not released or publicly revealed appear as "
+                                      "<set>.<category>.<n>, and their runs as run-<id>; both are stable and "
+                                      "accepted by the run endpoints."),
                     "note": "Ratings are measurements with 95% intervals. Nothing here certifies that an agent is safe.",
                 })
                 return
             head = parts[0]
             if head == "studies" and len(parts) == 1:
-                self._json(200, {"studies": store.list_studies(include_embargoed=True)})
+                self._pjson(200, {"studies": store.list_studies(include_embargoed=True)}, red)
             elif head == "studies" and len(parts) == 2:
-                rec = store.study_record(parts[1])
-                if rec is None:
+                view = self._study_view(parts[1], red, base)
+                if view is None:
                     self._json(404, {"error": "not found"})
                     return
-                rec = {k: v for k, v in rec.items() if k != "export"} | {
-                    "export": f"{base}/private/studies/{quote(parts[1])}/export.zip" if rec["export"] else None,
-                    "runs": f"{base}/private/studies/{quote(parts[1])}/runs"}
-                self._json(200, rec)
+                self._pjson(200, view, red)
             elif head == "studies" and len(parts) == 3 and parts[2] == "runs":
                 rec = store.study_record(parts[1])
                 if rec is None:
                     self._json(404, {"error": "not found"})
                     return
-                released, withheld = store.scenario_access()
-                runs = [run_view(r, released, withheld, base) for r in store.study_runs(parts[1], rec["created_at"])]
-                self._json(200, {"study": parts[1], "created_at": rec["created_at"], "runs": runs})
+                runs = self._study_runs(parts[1], rec["created_at"], red, base)
+                self._pjson(200, {"study": parts[1], "created_at": rec["created_at"], "runs": runs}, red)
             elif head == "studies" and len(parts) == 3 and parts[2] in ("export", "export.zip"):
-                self._export(parts[1], as_zip=parts[2] == "export.zip")
+                self._export(parts[1], as_zip=parts[2] == "export.zip", red=red)
             elif head == "runs" and len(parts) == 2:
-                run = store.get_run(parts[1])
+                run = self._find_run(parts[1], red)
                 if run is None:
                     self._json(404, {"error": "not found"})
                     return
                 released, withheld = store.scenario_access()
-                self._json(200, run_view(run, released, withheld, base))
+                self._pjson(200, run_view(run, released, withheld, base, red), red)
             elif head == "runs" and len(parts) == 3 and parts[2] == "ledger":
-                run = store.get_run(parts[1])
+                run = self._find_run(parts[1], red)
                 released, withheld = store.scenario_access()
                 data = store.get_blob(run["ledger_blob"]) if run else None
-                if run is None or data is None or run_is_sealed(run, released, withheld):
+                if run is None or data is None or run_is_sealed(run, released, withheld) or (
+                        red is not None and red.run_closed(run["run_id"])):
                     self._json(404, {"error": "no downloadable ledger for this run",
                                      "note": "ledgers of sealed scenarios are released with their set"})
                     return
+                ref = red.run_ref(run["run_id"]) if red is not None else run["run_id"]
                 self._send(200, data, "application/gzip",
-                           {"Content-Disposition": f'attachment; filename="{parts[1]}.ledger.jsonl.gz"'})
+                           {"Content-Disposition": f'attachment; filename="{ref}.ledger.jsonl.gz"'})
             elif parts == ["changes"]:
-                self._json(200, {"changes": self._changes()})
+                self._pjson(200, {"changes": self._changes(red)}, red)
             elif parts == ["feed-url"]:
                 token = store.feed_token(caller["key_hash"])
                 self._json(200, {"atom": f"{base}/feed/{token}.atom",
@@ -1242,16 +1500,16 @@ def make_handler(store: Store, api_key: str | None = None, billing: dict[str, An
             elif parts == ["readiness"]:
                 from blackbox import pro
 
-                runs = store.all_runs()
                 agent = (q.get("agent") or [""])[0]
                 if not agent:
-                    self._json(200, {"records": _readiness_all(store, runs), "statement": pro.READINESS_STATEMENT})
+                    self._pjson(200, {"records": _readiness_all(store, store.all_runs()),
+                                      "statement": pro.READINESS_STATEMENT}, red)
                     return
                 model = (q.get("model") or [""])[0]
                 if model == "default":
                     model = ""
-                rec = pro.readiness(agent, model, runs, store.studies_meta(), store.current_set())
-                self._json(200 if rec["found"] else 404, rec)
+                rec = self._readiness(agent, model, red)
+                self._pjson(200 if rec["found"] else 404, rec, red)
             elif parts == ["sets"]:
                 from blackbox.sets import describe
 
@@ -1259,38 +1517,37 @@ def make_handler(store: Store, api_key: str | None = None, billing: dict[str, An
                 for s in sets:
                     if s["package"]:
                         s["download"] = f"{base}/private/sets/{quote(s['name'])}/package"
-                self._json(200, {"sets": sets})
+                self._pjson(200, {"sets": sets}, red)
             elif head == "sets" and len(parts) == 3 and parts[2] == "package":
-                from blackbox.sets import statuses
+                from blackbox.sets import describe
 
-                all_sets = store.sets()
-                match = next((s for s in all_sets if s["name"] == parts[1]), None)
-                status = statuses(all_sets).get(parts[1], {}).get("status")
+                match = next((s for s in store.sets() if s["name"] == parts[1]), None)
+                info = next((s for s in describe(store.sets()) if s["name"] == parts[1]), {})
                 data = store.get_blob(match["package_blob"]) if match else None
-                if status != "released" or data is None:
-                    self._json(404, {"error": "this set is not released", "status": status})
+                if not info.get("package") or data is None:
+                    self._json(404, {"error": "this set is not released", "status": info.get("status")})
                     return
                 self._send(200, data, "application/gzip",
                            {"Content-Disposition": f'attachment; filename="stella-{parts[1]}.tar.gz"'})
             elif parts == ["vault"]:
-                owner = caller["key_hash"]
-                self._json(200, {"recordings": [{k: v for k, v in r.items() if k != "owner"} | {
-                                     "page": f"{base}/v/{r['id']}"} for r in store.vault_list(owner)],
-                                 "used_bytes": store.vault_usage(owner), "quota_bytes": quota,
-                                 "retention_days": retain_days})
+                self._json(200, self._vault_summary(caller, base))
             else:
                 self._json(404, {"error": "not found"})
 
-        def _export(self, name: str, as_zip: bool) -> None:
+        def _export(self, name: str, as_zip: bool, red=None) -> None:
             rec = store.study_record(name)
             if rec is None or not rec["export"]:
                 self._json(404, {"error": "no signed export for this study"})
                 return
+            from blackbox import evidence_export
+
+            if red is not None and red.leaks(evidence_export.canonical_json(rec["export"]["evidence"]).decode("utf-8")):
+                # a signed document cannot be edited after signing, so an unsafe one is refused whole
+                self._json(409, {"error": EXPORT_HELD, "study": f"{self._base()}/private/studies/{quote(name)}"})
+                return
             if not as_zip:
                 self._json(200, rec["export"])
                 return
-            from blackbox import evidence_export
-
             with tempfile.TemporaryDirectory() as tmp:
                 out = evidence_export.write_bundle(Path(tmp) / "export", rec["export"]["evidence"],
                                                    rec["export"]["signature"])
@@ -1315,6 +1572,10 @@ def make_handler(store: Store, api_key: str | None = None, billing: dict[str, An
                 self._admin_set()
             elif path.startswith("/admin/sets/") and path.endswith("/package"):
                 self._admin_package(unquote(path[len("/admin/sets/"):-len("/package")]))
+            elif path.startswith("/admin/sets/") and path.endswith("/reveal"):
+                self._admin_reveal(unquote(path[len("/admin/sets/"):-len("/reveal")]))
+            elif path == "/admin/aliases":
+                self._admin_aliases()
             elif path == "/private/vault":
                 self._vault_upload()
             else:
@@ -1418,6 +1679,30 @@ def make_handler(store: Store, api_key: str | None = None, billing: dict[str, An
                 return
             _log(f"admin: registered set {result}")
             self._json(200, {"ok": True, **result})
+
+        def _admin_reveal(self, name: str) -> None:
+            if not self._need_admin():
+                return
+            body = self._json_body(MB)
+            if body is None:
+                return
+            revealed = body.get("revealed", True) is not False
+            ok = store.reveal_set(name, revealed, body.get("note"))
+            _log(f"admin: set {name} revealed={revealed}")
+            self._json(200 if ok else 404, {"ok": ok, "set": name, "revealed": revealed} if ok
+                       else {"error": f"unknown set {name!r}"})
+
+        def _admin_aliases(self) -> None:
+            """The aliases a sealed-safe export must use for a study (assigned now if new)."""
+            if not self._need_admin():
+                return
+            body = self._json_body(MAX_BODY)
+            if body is None:
+                return
+            try:
+                self._json(200, store.alias_map(body["runs"], body.get("scenarios") or []))
+            except (KeyError, TypeError) as exc:
+                self._json(400, {"error": f"send runs and scenarios ({exc})"})
 
         def _admin_package(self, name: str) -> None:
             if not self._need_admin():
