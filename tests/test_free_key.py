@@ -214,7 +214,8 @@ def recording(tmp_path_factory):
 
 def test_vault_quota_and_retention_by_plan(world, recording):
     srv = world["srv"]
-    free, pro = _issue(srv, "free"), _issue(srv, "Stella Pro")
+    # "Stella Pro" is a Polar product name, stored by billing as given
+    free, pro = _issue(srv, "free"), world["store"].issue_key("buyer@example.com", plan="Stella Pro", provider="polar")
     v = get_json(srv, "/private/vault", free)[1]
     assert (v["quota_bytes"], v["retention_days"]) == (20 * MB, 90)
     v = get_json(srv, "/private/vault", pro)[1]

@@ -2094,6 +2094,14 @@ def make_handler(store: Store, api_key: str | None = None, billing: dict[str, An
             if not isinstance(plan, str) or not plan.strip() or len(plan) > 50:
                 self._json(400, {"error": "plan must be a string of at most 50 characters"})
                 return
+            custom = body.get("custom_plan", False)
+            if not isinstance(custom, bool):
+                self._json(400, {"error": "custom_plan must be true or false"})
+                return
+            plan, why = plans.issue_plan(plan, custom)
+            if plan is None:
+                self._json(400, {"error": why, "accepted": list(plans.ISSUE_PLANS)})
+                return
             if ref is not None and (not isinstance(ref, str) or not ref.strip() or len(ref) > 200):
                 self._json(400, {"error": "ref must be a string of at most 200 characters"})
                 return

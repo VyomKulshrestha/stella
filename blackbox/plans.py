@@ -60,6 +60,24 @@ IN_FREE = [
 ]
 
 
+# Plan names the admin issue path accepts without an override (keys are issued by hand, so a typo such
+# as "fre" must not silently become a full Pro key). Billing is not checked: it stores the product name.
+ISSUE_PLANS = ("free", "pro", "standard", "lab")
+
+
+def issue_plan(name: str, custom: bool = False) -> tuple[str | None, str | None]:
+    """(plan name to store, None) for the admin issue path, or (None, error message). A listed name is
+    stored in lower case; any other name needs `custom` and is stored as given (trimmed)."""
+    plan = (name or "").strip()
+    if plan.lower() in ISSUE_PLANS:
+        return plan.lower(), None
+    if custom and plan:
+        return plan, None
+    return None, (f"unknown plan {plan!r}; use one of {', '.join(ISSUE_PLANS)}, or pass the custom-plan "
+                  "override (--custom-plan, or \"custom_plan\": true) to issue a plan with another name "
+                  "(any name other than free gets full Pro access)")
+
+
 def plan_for(name: str | None) -> Plan:
     """The access a key with this plan name gets. Unknown names are paid plans (full Pro)."""
     return PLANS[NAMES.get((name or "").strip().lower(), "pro")]

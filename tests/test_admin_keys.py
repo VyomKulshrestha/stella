@@ -160,3 +160,52 @@ def test_local_revoke_needs_an_exact_key_a_long_hash_prefix_or_an_exact_ref(tmp_
     assert s.check_key(keys[3]) is not None and s.revoke_key("") == 0 and s.revoke_key("%") == 0
     assert s.find_active_keys("%%%%%%%%") == [] and s.find_active_keys("_" * 8) == []
     s.close()
+
+
+@pytest.mark.parametrize("given,stored", [("free", "free"), ("FREE", "free"), (" Free ", "free"), ("pro", "pro"),
+                                          ("Pro", "pro"), ("standard", "standard"), ("STANDARD", "standard"),
+                                          ("lab", "lab"), ("Lab", "lab")])
+def test_issue_accepts_the_four_plan_names_in_any_case(server, tmp_path, monkeypatch, capsys, given, stored):
+    status, out = _post(server, "/admin/keys", {"customer": "a", "plan": given})
+    assert status == 200 and out["plan"] == stored
+    row = next(r for r in json.loads(server.get("/admin/keys", AH)[1]) if r["key_hash"] == out["key_hash"])
+    assert row["plan"] == stored
+    monkeypatch.setenv("STELLA_ADMIN_KEY", ADMIN)
+    assert main(["issue-key", "--customer", "b", "--plan", given, "--url", f"http://127.0.0.1:{server.port}"]) == 0
+    db = tmp_path / "local.db"
+    assert main(["issue-key", "--customer", "c", "--plan", given, "--db", str(db)]) == 0
+    s = Store(db)
+    assert [r["plan"] for r in s.list_keys()] == [stored]
+    s.close()
+    plans_seen = {r["plan"] for r in json.loads(server.get("/admin/keys", AH)[1])}
+    assert plans_seen == {stored}
+
+
+def test_issue_refuses_a_typo_unless_overridden(server, tmp_path, monkeypatch, capsys):
+    for typo in ("fre", "Pr0", "free key", "Stella Pro"):
+        status, out = _post(server, "/admin/keys", {"customer": "a", "plan": typo})
+        assert status == 400 and out["accepted"] == ["free", "pro", "standard", "lab"]
+        assert all(name in out["error"] for name in ("free", "pro", "standard", "lab", "custom"))
+    assert _post(server, "/admin/keys", {"customer": "a", "plan": "fre", "custom_plan": "yes"})[0] == 400
+    assert server.get("/admin/keys", AH)[1] == b"[]"
+
+    monkeypatch.setenv("STELLA_ADMIN_KEY", ADMIN)
+    url = f"http://127.0.0.1:{server.port}"
+    db = tmp_path / "local.db"
+    for target in (["--url", url], ["--db", str(db)]):
+        capsys.readouterr()
+        assert main(["issue-key", "--customer", "a", "--plan", "fre", *target]) == 1
+        err = capsys.readouterr().err
+        assert "unknown plan 'fre'" in err and "free, pro, standard, lab" in err and "--custom-plan" in err
+    assert server.get("/admin/keys", AH)[1] == b"[]" and Store(db).list_keys() == []
+
+    # the explicit override issues the name as given (a paid plan: full Pro access)
+    status, out = _post(server, "/admin/keys", {"customer": "a", "plan": "Partner Q1", "custom_plan": True})
+    assert status == 200 and out["plan"] == "Partner Q1"
+    assert server.get("/private/changes", {"X-API-Key": out["key"]})[0] == 200
+    assert main(["issue-key", "--customer", "b", "--plan", "Partner Q2", "--custom-plan", "--url", url]) == 0
+    assert main(["issue-key", "--customer", "c", "--plan", "Partner Q3", "--custom-plan", "--db", str(db)]) == 0
+    assert {r["plan"] for r in json.loads(server.get("/admin/keys", AH)[1])} == {"Partner Q1", "Partner Q2"}
+    s = Store(db)
+    assert [r["plan"] for r in s.list_keys()] == ["Partner Q3"]
+    s.close()

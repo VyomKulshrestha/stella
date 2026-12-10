@@ -625,11 +625,20 @@ def cmd_verify_seal(args) -> int:
 
 
 def cmd_issue_key(args) -> int:
+    from blackbox.plans import issue_plan
+
+    plan, why = issue_plan(args.plan, args.custom_plan)
+    if plan is None:
+        print(f"error: {why}", file=sys.stderr)
+        return 1
+    args.plan = plan
     if args.url:
         from blackbox import client
 
         admin = client.read_key("STELLA_ADMIN_KEY", args.admin_key_file)
         body = {"customer": args.customer, "plan": args.plan}
+        if args.custom_plan:
+            body["custom_plan"] = True
         if args.ref:
             body["ref"] = args.ref
         status, out = client.post_json(f"{args.url.rstrip('/')}/admin/keys", body, admin)
@@ -1077,7 +1086,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--url", help="server base URL instead of --db (admin key in $STELLA_ADMIN_KEY)")
     p.add_argument("--admin-key-file")
     p.add_argument("--customer", required=True, help="customer name or email, for your records")
-    p.add_argument("--plan", default="standard")
+    p.add_argument("--plan", default="standard",
+                   help="free, pro, standard or lab (any case); another name needs --custom-plan")
+    p.add_argument("--custom-plan", action="store_true",
+                   help="issue a plan name outside the list (it gets full Pro access unless it is free)")
     p.add_argument("--ref", help="your invoice or PO number (optional)")
     p.set_defaults(func=cmd_issue_key)
 
