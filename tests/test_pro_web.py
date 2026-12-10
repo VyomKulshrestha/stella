@@ -80,6 +80,8 @@ def test_sign_in_sets_a_session_cookie_not_the_key(server):
     status, page = server.get("/pro", h)
     assert b"acme@example.com" in page and b"/feed subscribe" in page and b"hello@dovellabs.si" in page
     assert b"no refunds, except where the law requires one" in page and b"cancel at any time" in page
+    # the vault page says how to delete contents once the key no longer works
+    assert b"After this key stops working, write to" in server.get("/pro/vault", h)[1]
 
 
 def test_sign_in_failures_look_the_same(server):

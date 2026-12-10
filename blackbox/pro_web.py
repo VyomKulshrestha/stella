@@ -835,7 +835,8 @@ def vault_page(vault: dict[str, Any], base: str, plan: Plan = FULL) -> str:
               f"<pre class=cmd>stella vault-check ledger.jsonl {esc(base)}/v/&lt;id&gt;</pre>"
               "<p class=note>To delete stored contents (the integrity record stays): "
               f"<code>curl -X DELETE -H \"X-API-Key: $STELLA_KEY\" {esc(base)}/private/vault/&lt;id&gt;</code>. "
-              "<a href='/private/vault'>JSON</a></p>")
+              f"After this key stops working, write to <a href='mailto:{SUPPORT}'>{SUPPORT}</a> to have them "
+              "deleted. <a href='/private/vault'>JSON</a></p>")
     return page("Vault · Stella Pro", "Evidence vault", body, active="/pro/vault", signed_in=True, plan=plan,
                 lede="Signed recordings from your own machines, with a permanent page anyone can check a ledger against.")
 

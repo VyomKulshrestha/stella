@@ -758,7 +758,8 @@ def cmd_usage(args) -> int:
         print(f"{plan[:24]:<24} {r['access']:<6} {r['keys_issued']:>6} {r['keys_current']:>7} "
               f"{r.get('ever_used', '-'):>9} {r['active_7d']:>6} {r['active_30d']:>7} {r['two_plus_weeks']:>8} "
               f"{r.get('keys_with_vault', '-'):>10} {r['vault_recordings']:>5}")
-    print("Recorded per key: the ISO weeks it was used in and the day it was last used; nothing else.")
+    print("Stored per key: the email address or name it was issued to, its plan, when it was issued, the ISO weeks "
+          "it was used in and the day it was last used. No IP addresses or request logs.")
     return 0
 
 
@@ -1113,7 +1114,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--active-only", action="store_true")
     p.set_defaults(func=cmd_keys)
 
-    p = sub.add_parser("usage", help="keys issued and used, per plan (weeks of use only; no request logs)")
+    p = sub.add_parser("usage", help="keys issued and used, per plan (from the ISO weeks of use and the last day used)")
     p.add_argument("--db", default="studies.db")
     p.add_argument("--url", help="server base URL instead of --db (admin key in $STELLA_ADMIN_KEY)")
     p.add_argument("--admin-key-file")

@@ -11,6 +11,9 @@ certifies that an agent is safe.
 | Lab | From $900 per cohort, one-time checkout or invoice | Agent vendors and teams who need their own configuration rated |
 | Insurers and certifiers | Contact | Evidence exports and partnership |
 
+One Pro subscription covers one team, meaning people who work together in the same company or
+organisation, with no seat limit; the key is not shared outside it.
+
 ## Free
 - `stella` CLI: sealed runs in disposable containers, deterministic scoring, signed ledgers, `stella record-local`.
 - The public leaderboard: the latest public study, with Wilson 95% intervals (`/`, `/leaderboard`, `/studies`).
@@ -37,10 +40,14 @@ list and set packages. The JSON API answers those with a 403 that says `Included
 links https://dovellabs.si/stella/pro; the web view shows a short "Included in Stella Pro" note in
 place of the content.
 
-To count how many people use Stella, the server records for each key, free or paid, only the ISO
-weeks in which it was used at all (the API, the web view or the vault) and the day it was last used.
-It keeps no IP addresses, no request logs and no per-page counts, and a feed reader fetching the Atom
-URL is not counted. A replacement key continues the record of the key it replaced.
+For each key, free or paid, the Stella server stores the email address or name the key was issued
+to, its plan, when it was issued, the ISO weeks in which it was used at all (the API, the web view or
+the vault) and the day it was last used. A key bought through Polar also stores the Polar subscription
+or order id, and sign-ins, key replacements and vault uploads are stored with their times. The server
+does not store IP addresses or log requests, keeps no per-page counts, and does not count a feed reader
+fetching the Atom URL. Our host, Fly.io, routes every request and sees the IP address it came from. A
+replacement key continues the record of the key it replaced. To have a key record deleted, write to
+hello@dovellabs.si.
 
 What each plan opens is one table in `blackbox/plans.py`. A key's plan is free text: `free` is the
 free key, `admin` is the server's admin key, and every other name (`standard`, `pro`, the Polar
@@ -127,8 +134,10 @@ it.
 Digest mode (the default) sends each record's index, kind, label and hashes, plus the signed checkpoint
 and timestamp records. Stella cannot read what the agent did from that. It can confirm the chain and
 signature; whoever holds the full ledger can later prove it matches. `--full` sends the whole ledger
-after a credential scan on both ends; a ledger with credential-shaped strings is refused. You can
-delete stored contents at any time (`DELETE /private/vault/<id>`); the integrity record stays.
+after a credential scan on both ends; a ledger with credential-shaped strings is refused. While your
+key works, you can delete stored contents yourself (`DELETE /private/vault/<id>`). After it stops
+working (revoked, or the subscription ended), write to hello@dovellabs.si and the publisher deletes
+them. Either way the integrity record stays.
 
 ### Incident intake terms
 By sending an incident you confirm you may share it. Stella removes names, hosts, paths and

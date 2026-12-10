@@ -892,7 +892,7 @@ class Store:
         with self._lock:
             return [dict(r) for r in self.db.execute(q + " ORDER BY created_at DESC").fetchall()]
 
-    # -- usage: which weeks a key was used in, nothing else ---------------------------------------
+    # -- usage: the ISO weeks a key was used in and the day it was last used ----------------------
 
     def touch_key(self, key_hash: str, now: datetime | None = None) -> None:
         """Record that a key was used: the ISO week (once per week) and the day it was last used. No
@@ -942,8 +942,9 @@ class Store:
         for v in vaults:
             row(v["plan"])["vault_recordings"] += v["n"]
         return {"as_of": today.isoformat(), "plans": dict(sorted(out.items())),
-                "recorded": "per key: the ISO weeks it was used in and the day it was last used; no addresses, "
-                            "request logs or per-page counts"}
+                "recorded": "per key: the email address or name it was issued to, its plan, when it was issued, "
+                            "the ISO weeks it was used in and the day it was last used; no IP addresses, request "
+                            "logs or per-page counts"}
 
 
 # -- views -------------------------------------------------------------------------------------

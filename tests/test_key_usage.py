@@ -1,4 +1,4 @@
-"""Counting key use without tracking people: ISO weeks of use and the last day used, per key."""
+"""Counting key use: ISO weeks of use and the last day used, per key; no addresses or request logs."""
 
 from __future__ import annotations
 
@@ -95,6 +95,9 @@ def test_admin_views_show_plan_last_used_and_weeks(server, monkeypatch, capsys):
     status, body = server.get("/admin/usage", AH)
     usage = json.loads(body)["plans"]
     assert status == 200
+    # the stated record names what is stored next to the usage, not "only" the weeks
+    recorded = json.loads(body)["recorded"]
+    assert "email address or name" in recorded and "no IP addresses" in recorded and "only" not in recorded
     assert usage["free"] == {"access": "free", "keys_issued": 2, "keys_current": 2, "ever_used": 1, "active_7d": 1,
                              "active_30d": 1, "two_plus_weeks": 1, "keys_with_vault": 1, "vault_recordings": 1}
     assert usage["pro"]["ever_used"] == 1 and usage["pro"]["keys_with_vault"] == 0
@@ -107,6 +110,7 @@ def test_admin_views_show_plan_last_used_and_weeks(server, monkeypatch, capsys):
     assert main(["usage", "--url", url]) == 0
     out = capsys.readouterr().out
     assert "free" in out and "2+ weeks" in out and "ever used" in out and "with vault" in out and free not in out
+    assert "email address or name" in out and "nothing else" not in out
     assert main(["keys", "--url", url]) == 0
     out = capsys.readouterr().out
     assert "last used never" in out and "active weeks" in out and free not in out
