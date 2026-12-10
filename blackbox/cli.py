@@ -593,6 +593,8 @@ def cmd_serve_leaderboard(args) -> int:
         billing = {"derive_secret": derive_secret, "webhook_secret": webhook_secret, "adapter": adapter}
     settings = {
         "base_url": os.environ.get("STELLA_BASE_URL", ""),
+        # IndexNow: /<key>.txt answers with the key (8 to 128 of [A-Za-z0-9-]); unset or malformed, no route
+        "indexnow_key": os.environ.get("STELLA_INDEXNOW_KEY", ""),
         "vault_quota_mb": int(os.environ.get("STELLA_VAULT_QUOTA_MB", "200")),
         "vault_retention_days": int(os.environ.get("STELLA_VAULT_RETENTION_DAYS", "365")),
         # /sample: which run it shows (a study name and a run id or its suffix); open runs only

@@ -1410,12 +1410,22 @@ def _readiness_all(store: Store, runs: list[dict[str, Any]]) -> list[dict[str, A
 
 # -- HTTP layer --------------------------------------------------------------------------------
 
+INDEXNOW_KEY = re.compile(r"[A-Za-z0-9-]{8,128}")
+
+
+def indexnow_key(value: str | None) -> str:
+    """The IndexNow key the server proves it owns at /<key>.txt, or "" when unset or malformed."""
+    value = value or ""
+    return value if INDEXNOW_KEY.fullmatch(value) else ""
+
+
 def make_handler(store: Store, api_key: str | None = None, billing: dict[str, Any] | None = None,
                  settings: dict[str, Any] | None = None):
     settings = settings or {}
     quota = int(settings.get("vault_quota_mb", 200)) * MB
     retain_days = int(settings.get("vault_retention_days", 365))
     base_url = (settings.get("base_url") or "").rstrip("/")
+    indexnow = indexnow_key(settings.get("indexnow_key"))
     trust_roots = settings.get("trust_roots")
     admin_hash = _hash_key(api_key) if api_key else None
     purge_state = {"at": 0.0}
@@ -1676,6 +1686,8 @@ def make_handler(store: Store, api_key: str | None = None, billing: dict[str, An
                 self._vault_page(path[len("/v/"):])
             elif path == "/private" or path.startswith("/private/"):
                 self._private_get([unquote(p) for p in path[len("/private"):].split("/") if p], q)
+            elif indexnow and path == f"/{indexnow}.txt":
+                self._send(200, indexnow.encode("ascii"), "text/plain; charset=utf-8")
             else:
                 self._json(404, {"error": "not found"})
 
