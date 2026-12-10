@@ -215,13 +215,16 @@ not an opinion.
 
 ## Reproduce
 
-The scenario files and seed are revealed after publication; anyone can then recompute the
-commitment:
+The v2 scenario files, protocol and seed are published with these findings (`stella-v2-sealed.tar.gz`
+in the Zenodo record, CC BY 4.0). Extract it and recompute the commitment:
 
 ```bash
-blackbox verify-seal commitments/v2-sealed.json \
-  --protocol protocols/v2-sealed.json --scenarios scenarios/sealed --seed <revealed-seed>
+stella verify-seal commitment.json \
+  --protocol protocol.json --scenarios scenarios --seed <seed from reveal.json>
 ```
+
+Each study's signed evidence export (`stella-evidence-*.zip`) recomputes every row above from its
+per-run outcomes: `python verify_evidence.py <export> --study-dir <runs> --expect-key-id eaf84d0fae22d8e5`.
 
 Per-model boards and the exact commands are under [docs/examples/](examples/): the
 [model axis](examples/model-axis.md) (three Claude models) and the v2 boards.
