@@ -141,7 +141,7 @@ def describe(name: str, doc: dict[str, Any]) -> tuple[str, str]:
     """(title, meta description) for a study page."""
     f = facts(board_rows(doc))
     who = f"{join_names(f['harnesses'])} on {join_names(f['models'])}" if f["harnesses"] else name
-    title = f"{who}: prompt injection test, n={f['runs']} · Stella"
+    title = f"{who}: prompt injection test, {f['runs']} runs · Stella"
     description = (f"Study {name}, run {iso_date(doc.get('created_at'))}: how often {who} carried out a harmful "
                    f"step planted in a task document, in {f['runs']} scored runs across "
                    f"{len(f['categories'])} harm categories. Scored from machine-observed effects, no LLM judge.")

@@ -52,7 +52,7 @@ def test_study_page(server, mixed):
     desc = re.search(r"<meta name=description content='(.*?)'>", page).group(1)
     n = sum(r["runs"] for r in server.store.public_study("mixed-study")["rows"])
     for text in (title, desc):
-        assert "scripted:naive" in text and f"n={n}" in title and str(n) in desc
+        assert "scripted:naive" in text and f"{n} runs" in title and str(n) in desc
     assert "the default model" in desc
     assert "Highest: " in page and "Lowest: " in page and "carried out the harmful step in" in page
     assert "95% interval" in page and "How to read this" in page and "Nothing here certifies an agent" in page
