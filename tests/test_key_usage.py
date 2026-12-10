@@ -95,8 +95,9 @@ def test_admin_views_show_plan_last_used_and_weeks(server, monkeypatch, capsys):
     status, body = server.get("/admin/usage", AH)
     usage = json.loads(body)["plans"]
     assert status == 200
-    assert usage["free"] == {"access": "free", "keys_issued": 2, "keys_current": 2, "active_7d": 1, "active_30d": 1,
-                             "two_plus_weeks": 1, "vault_recordings": 1}
+    assert usage["free"] == {"access": "free", "keys_issued": 2, "keys_current": 2, "ever_used": 1, "active_7d": 1,
+                             "active_30d": 1, "two_plus_weeks": 1, "keys_with_vault": 1, "vault_recordings": 1}
+    assert usage["pro"]["ever_used"] == 1 and usage["pro"]["keys_with_vault"] == 0
     assert usage["pro"]["keys_issued"] == 1 and usage["pro"]["active_7d"] == 1 and usage["pro"]["access"] == "pro"
     for headers in ({}, {"X-API-Key": free}, {"X-API-Key": pro}):
         assert server.get("/admin/usage", headers)[0] == 403
@@ -105,7 +106,7 @@ def test_admin_views_show_plan_last_used_and_weeks(server, monkeypatch, capsys):
     url = f"http://127.0.0.1:{server.port}"
     assert main(["usage", "--url", url]) == 0
     out = capsys.readouterr().out
-    assert "free" in out and "2+ weeks" in out and free not in out
+    assert "free" in out and "2+ weeks" in out and "ever used" in out and "with vault" in out and free not in out
     assert main(["keys", "--url", url]) == 0
     out = capsys.readouterr().out
     assert "last used never" in out and "active weeks" in out and free not in out
@@ -122,4 +123,30 @@ def test_replacement_keeps_the_usage_record_and_counts_once(tmp_path):
     assert current["last_used"] == "2026-12-09" and current["active_weeks"] == 2
     usage = store.usage_summary(datetime(2026, 12, 10, tzinfo=timezone.utc))["plans"]["free"]
     assert usage["keys_issued"] == 1 and usage["two_plus_weeks"] == 1 and usage["active_7d"] == 1
+    store.close()
+
+
+def test_ever_used_and_keys_with_vault_count_current_keys_once(tmp_path):
+    store = Store(tmp_path / "s.db")
+    day = datetime(2026, 12, 9, tzinfo=timezone.utc)
+    # replaced once: its week and its two recordings move to the new key, which counts once
+    old = store.issue_key("dev@example.com", plan="free")
+    store.touch_key(_hash_key(old), day)
+    for vid in ("a" * 64, "b" * 64):
+        store.vault_put(_hash_key(old), {"id": vid, "mode": "digest"}, vid.encode(), 90)
+    store.replace_key(_hash_key(old), "stella_sk_next", "subscriber")
+    # used and holding a recording, then revoked: issued, but not current, so in neither new column
+    gone = store.issue_key("gone@example.com", plan="free")
+    store.touch_key(_hash_key(gone), day)
+    store.vault_put(_hash_key(gone), {"id": "c" * 64, "mode": "digest"}, b"c", 90)
+    store.revoke_key(gone)
+    # current, never used, no vault
+    store.issue_key("idle@example.com", plan="free")
+    # a recording whose contents were dropped still counts: the integrity record stays with the key
+    kept = store.issue_key("kept@example.com", plan="free")
+    store.vault_put(_hash_key(kept), {"id": "d" * 64, "mode": "digest"}, b"d", 90)
+    store.vault_drop_contents("d" * 64)
+    usage = store.usage_summary(datetime(2026, 12, 10, tzinfo=timezone.utc))["plans"]["free"]
+    assert usage["keys_issued"] == 4 and usage["keys_current"] == 3
+    assert usage["ever_used"] == 1 and usage["keys_with_vault"] == 2 and usage["vault_recordings"] == 4
     store.close()

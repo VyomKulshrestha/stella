@@ -909,27 +909,33 @@ class Store:
         self._touched[key_hash] = day
 
     def usage_summary(self, now: datetime | None = None) -> dict[str, Any]:
-        """Per plan name: keys issued, keys used in the last 7 and 30 days, keys used in two or more ISO
-        weeks, and vault recordings. A replaced key is counted once, as the key that replaced it."""
+        """Per plan name: keys issued, keys current, current keys ever used (in at least one ISO week),
+        keys used in the last 7 and 30 days, keys used in two or more ISO weeks, current keys holding at
+        least one vault recording, and vault recordings. A replaced key is counted once, as the key that
+        replaced it (its weeks and its vault move to that key)."""
         today = (now or datetime.now(timezone.utc)).date()
         since7, since30 = (today - timedelta(days=6)).isoformat(), (today - timedelta(days=29)).isoformat()
         with self._lock:
             keys = self.db.execute(
                 "SELECT plan, status, last_used, (SELECT COUNT(*) FROM key_usage u WHERE u.key_hash = k.key_hash) "
-                "AS weeks FROM api_keys k WHERE status != 'replaced'").fetchall()
+                "AS weeks, EXISTS (SELECT 1 FROM vault v WHERE v.owner = k.key_hash) AS has_vault "
+                "FROM api_keys k WHERE status != 'replaced'").fetchall()
             vaults = self.db.execute("SELECT k.plan AS plan, COUNT(*) AS n FROM vault v JOIN api_keys k "
                                      "ON v.owner = k.key_hash GROUP BY k.plan").fetchall()
         out: dict[str, dict[str, Any]] = {}
 
         def row(plan: str) -> dict[str, Any]:
             return out.setdefault(plan, {"access": plans.plan_for(plan).name, "keys_issued": 0, "keys_current": 0,
-                                         "active_7d": 0, "active_30d": 0, "two_plus_weeks": 0,
-                                         "vault_recordings": 0})
+                                         "ever_used": 0, "active_7d": 0, "active_30d": 0, "two_plus_weeks": 0,
+                                         "keys_with_vault": 0, "vault_recordings": 0})
 
         for k in keys:
             r = row(k["plan"])
             r["keys_issued"] += 1
-            r["keys_current"] += k["status"] == "active"
+            current = k["status"] == "active"
+            r["keys_current"] += current
+            r["ever_used"] += current and k["weeks"] >= 1
+            r["keys_with_vault"] += current and bool(k["has_vault"])
             r["active_7d"] += bool(k["last_used"] and k["last_used"] >= since7)
             r["active_30d"] += bool(k["last_used"] and k["last_used"] >= since30)
             r["two_plus_weeks"] += k["weeks"] >= 2

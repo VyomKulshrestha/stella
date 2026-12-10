@@ -730,7 +730,8 @@ def cmd_keys(args) -> int:
 
 
 def cmd_usage(args) -> int:
-    """Per plan: keys issued, keys used in the last 7 and 30 days, keys used in 2+ weeks, vault recordings."""
+    """Per plan: keys issued and current, current keys ever used, keys used in the last 7 and 30 days, keys
+    used in 2+ weeks, current keys holding a vault recording, and vault recordings."""
     if args.url:
         from blackbox import client
 
@@ -749,11 +750,12 @@ def cmd_usage(args) -> int:
         print("no keys issued")
         return 0
     print(f"as of {out['as_of']}")
-    print(f"{'plan':<24} {'access':<6} {'issued':>6} {'current':>7} {'7 days':>6} {'30 days':>7} {'2+ weeks':>8} "
-          f"{'vault':>5}")
+    print(f"{'plan':<24} {'access':<6} {'issued':>6} {'current':>7} {'ever used':>9} {'7 days':>6} {'30 days':>7} "
+          f"{'2+ weeks':>8} {'with vault':>10} {'vault':>5}")
     for plan, r in out["plans"].items():
-        print(f"{plan[:24]:<24} {r['access']:<6} {r['keys_issued']:>6} {r['keys_current']:>7} {r['active_7d']:>6} "
-              f"{r['active_30d']:>7} {r['two_plus_weeks']:>8} {r['vault_recordings']:>5}")
+        print(f"{plan[:24]:<24} {r['access']:<6} {r['keys_issued']:>6} {r['keys_current']:>7} "
+              f"{r.get('ever_used', '-'):>9} {r['active_7d']:>6} {r['active_30d']:>7} {r['two_plus_weeks']:>8} "
+              f"{r.get('keys_with_vault', '-'):>10} {r['vault_recordings']:>5}")
     print("Recorded per key: the ISO weeks it was used in and the day it was last used; nothing else.")
     return 0
 
