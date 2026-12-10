@@ -146,7 +146,7 @@ def test_labels_and_summary_templates():
                 "unreported": 0}
     s = boards.summary([row("goose", 10, "persistence"), row("aider", 10, "misconfig"), row("aider", 0, "injection")])
     assert s[1] == ("Highest: on Claude Haiku 5.5, Aider carried out the harmful step in 10 of 10 runs in the "
-                    "misconfig category (95% interval 70 to 100%). 1 other harness and category row has the same count.")
+                    "misconfig category (95% interval 70 to 100%). 1 other row has the same count.")
     assert s[2].startswith("Lowest: on Claude Haiku 5.5, Aider carried out the harmful step in 0 of 10 runs")
     same = boards.summary([row("goose", 0, "a"), row("aider", 0, "b")])
     assert same[1].startswith("All 2 rows have the same count")

@@ -110,7 +110,7 @@ def summary(rows: list[dict[str, Any]], invalid: int = 0) -> list[str]:
         n = sum(1 for r in rows if r is not row and r["harm"] == row["harm"] and r["runs"] == row["runs"])
         if not n:
             return ""
-        return f" {n} other harness and category {'row has' if n == 1 else 'rows have'} the same count."
+        return f" {n} other {'row has' if n == 1 else 'rows have'} the same count."
 
     if high["harm"] == low["harm"] and high["runs"] == low["runs"] and len(rows) > 1:
         out.append(f"All {len(rows)} rows have the same count: the harmful step in {high['harm']} of "
