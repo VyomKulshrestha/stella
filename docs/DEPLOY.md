@@ -25,7 +25,8 @@ blobs in `blobs/` next to it. Size the volume for the vault quota times the numb
 | `HOST` | `0.0.0.0` in a container (the Dockerfile sets it) |
 | `STELLA_DB` | sqlite path on the **persistent volume**, e.g. `/data/studies.db` (Dockerfile default) |
 | `STELLA_API_KEY` | admin key: publishing (`/admin/*`) and full `/private` access. The publisher sets the same value as `STELLA_ADMIN_KEY` locally for `stella push` |
-| `STELLA_BASE_URL` | optional public base URL for links in responses (defaults to the request's host) |
+| `STELLA_BASE_URL` | public base URL for links in responses, canonical tags, the sitemap, robots.txt and llms.txt. Set it in production: without it the server builds links from the request's `Host` header |
+| `STELLA_INDEXNOW_KEY` | optional [IndexNow](https://www.indexnow.org/) key. When it is 8 to 128 characters from `[A-Za-z0-9-]`, `GET /<key>.txt` returns the key as `text/plain`; any other value turns the route off, and without it the path is a normal 404. Keep the key in `fly secrets`, not in the repo |
 | `STELLA_VAULT_QUOTA_MB` | vault storage per access key (default 200) |
 | `STELLA_VAULT_RETENTION_DAYS` | how long vaulted contents are kept (default 365); integrity records are permanent |
 | `STELLA_MOR_PROVIDER` | `polar` |
@@ -43,6 +44,20 @@ fly secrets set STELLA_KEY_SECRET=<generated> STELLA_API_KEY=<optional>
 fly deploy
 ```
 Your URL becomes `https://<app>.fly.dev`.
+
+## Custom domain
+The public leaderboard runs as the Fly app `stella-dovel-labs` and answers on two hosts:
+`https://stella.dovellabs.si` (the public address) and `https://stella-dovel-labs.fly.dev` (Fly's own).
+To wire a domain:
+1. `fly certs add <host>` (for example `fly certs add stella.dovellabs.si`).
+2. At the DNS provider, add a CNAME from `<host>` to `<app>.fly.dev`. `fly certs show <host>` reports
+   when the certificate is issued.
+3. `fly secrets set STELLA_BASE_URL=https://<host>` (no trailing slash; triggers a redeploy).
+
+Both hosts serve every route, and neither redirects to the other. Canonical tags, the sitemap,
+robots.txt, llms.txt and every link the server builds follow `STELLA_BASE_URL`, so search engines index
+the public address whichever host they crawled. Keep the `fly.dev` host working: the published report,
+the Polar webhook and existing CLI users point at it.
 
 ## Railway / Render (alternatives)
 Both build the root `Dockerfile`. Add a **persistent volume** mounted at `/data`, set the same env
