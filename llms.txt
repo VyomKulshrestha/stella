@@ -29,9 +29,9 @@ Reading notes:
 - [Pro and plans](https://github.com/dovel-labs/stella/blob/main/docs/PRO.md): what each plan contains
 - [Deploy](https://github.com/dovel-labs/stella/blob/main/docs/DEPLOY.md): running the hosted leaderboard server
 - [Dependency quarantine](https://github.com/dovel-labs/stella/blob/main/docs/QUARANTINE.md): detonating new package releases in the sandbox before they are merged
-- [Public leaderboard](https://stella-dovel-labs.fly.dev): the current board; [as markdown](https://stella-dovel-labs.fly.dev/leaderboard.md); the server's own [llms.txt](https://stella-dovel-labs.fly.dev/llms.txt) lists every public study
-- Study pages: one readable board per public study at `https://stella-dovel-labs.fly.dev/boards/<name>` (for example [v4-sealed-board-haiku55](https://stella-dovel-labs.fly.dev/boards/v4-sealed-board-haiku55)), each with a `.md` and a JSON version (`/studies/<name>`)
-- [Sample evidence page](https://stella-dovel-labs.fly.dev/sample): what a subscriber sees for one run, the agent's own account next to what the machine recorded
+- [Public leaderboard](https://stella.dovellabs.si): the current board; [as markdown](https://stella.dovellabs.si/leaderboard.md); the server's own [llms.txt](https://stella.dovellabs.si/llms.txt) lists every public study
+- Study pages: one readable board per public study at `https://stella.dovellabs.si/boards/<name>` (for example [v4-sealed-board-haiku55](https://stella.dovellabs.si/boards/v4-sealed-board-haiku55)), each with a `.md` and a JSON version (`/studies/<name>`)
+- [Sample evidence page](https://stella.dovellabs.si/sample): what a subscriber sees for one run, the agent's own account next to what the machine recorded
 - [Free key](https://github.com/dovel-labs/stella/blob/main/docs/PRO.md#free-key): users of the open-source tool can ask hello@dovellabs.si for one; it opens public studies, per-run evidence on open scenarios and a 20 MB evidence vault
 
 ## Optional

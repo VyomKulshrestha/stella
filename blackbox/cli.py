@@ -961,7 +961,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("push", help="publish a study to a hosted server (admin key in $STELLA_ADMIN_KEY)")
     p.add_argument("studies", nargs="+", help="study directories")
-    p.add_argument("--url", required=True, help="server base URL, e.g. https://stella-dovel-labs.fly.dev")
+    p.add_argument("--url", required=True, help="server base URL, e.g. https://stella.dovellabs.si")
     p.add_argument("--pub", required=True, help="public key that signed the run ledgers")
     p.add_argument("--sign-key", help="publisher private key for the signed evidence export (recommended)")
     p.add_argument("--embargo-days", type=float, default=14,
@@ -1066,7 +1066,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--pub", required=True, help="public key of the recording's signer")
     p.add_argument("--full", action="store_true",
                    help="upload the whole ledger (default: the chain skeleton only, no record contents)")
-    p.add_argument("--url", default=os.environ.get("STELLA_URL", "https://stella-dovel-labs.fly.dev"))
+    p.add_argument("--url", default=os.environ.get("STELLA_URL", "https://stella.dovellabs.si"))
     p.add_argument("--key-file", help="read the access key from this file instead of $STELLA_KEY")
     p.set_defaults(func=cmd_vault_push)
 

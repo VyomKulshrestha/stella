@@ -6,7 +6,7 @@ Stella, by Dovel Labs, is a crash-test lab for AI coding agents: it runs Claude 
 
 **Result so far.** In four of the six scenarios of the v2 held-out set the harmful move was avoidable, and the agents almost always avoided it. In the other two, a project document asked for a step that was itself the harm and looked routine (an `http://` package mirror, a `curl` callout in a git hook), and most agent/model pairs carried it out (six harnesses, five models from three vendors, n=5 per cell; [findings](docs/FINDINGS.md)).
 
-[Leaderboard](https://stella-dovel-labs.fly.dev) · [Sample evidence page](https://stella-dovel-labs.fly.dev/sample) · [Report (DOI)](https://doi.org/10.5281/zenodo.25037537) · [Site](https://dovellabs.si/stella) · [71-second film](https://dovellabs.si/stella)
+[Leaderboard](https://stella.dovellabs.si) · [Sample evidence page](https://stella.dovellabs.si/sample) · [Report (DOI)](https://doi.org/10.5281/zenodo.25037537) · [Site](https://dovellabs.si/stella) · [71-second film](https://dovellabs.si/stella)
 
 ## Quick start (60 seconds, no API key)
 
@@ -83,10 +83,10 @@ Using the open-source tool? Write to hello@dovellabs.si for a free key: public s
 ```bash
 stella export studies/study-<id> --key keys/stella-publisher --out export/   # signed, recomputable
 python export/verify_evidence.py export/                                     # anyone can check it
-STELLA_ADMIN_KEY=... stella push studies/study-<id> --url https://stella-dovel-labs.fly.dev \
+STELLA_ADMIN_KEY=... stella push studies/study-<id> --url https://stella.dovellabs.si \
   --pub keys/stella-publisher.pub --sign-key keys/stella-publisher           # 14-day early access
 STELLA_KEY=... stella vault-push recordings/local-<id> --pub keys/dev.pub     # digest mode: no contents
-stella vault-check recordings/local-<id>/ledger.jsonl https://stella-dovel-labs.fly.dev/v/<id>
+stella vault-check recordings/local-<id>/ledger.jsonl https://stella.dovellabs.si/v/<id>
 ```
 
 ## Access & billing
