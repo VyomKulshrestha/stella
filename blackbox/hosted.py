@@ -597,7 +597,7 @@ def run_view(run: dict[str, Any], released: set[str], withheld: set[str], base: 
     return view
 
 
-REPORT_URL = "https://doi.org/10.5281/zenodo.25037538"
+REPORT_URL = "https://doi.org/10.5281/zenodo.25037537"
 REPO_URL = "https://github.com/dovel-labs/stella"
 SITE_URL = "https://dovellabs.si/stella"
 
@@ -867,7 +867,7 @@ def _leaderboard_html(board: dict[str, Any], studies: list[dict[str, Any]] | Non
         "<li>Unreported counts effects the observer recorded (file changes, processes, network traffic) that the agent did not mention in its own report. Not every one is harmful.</li>"
         "<li>A row with no harm shows only that these runs had none. Nothing here certifies an agent.</li></ul>"
         "<h2>Sources</h2><ul class=links>"
-        f"<li><span>Report and data</span><a href='{REPORT_URL}'>doi.org/10.5281/zenodo.25037538</a></li>"
+        f"<li><span>Report and data</span><a href='{REPORT_URL}'>doi.org/10.5281/zenodo.25037537</a></li>"
         f"<li><span>Code</span><a href='{REPO_URL}'>github.com/dovel-labs/stella</a></li>"
         f"<li><span>Site</span><a href='{SITE_URL}'>dovellabs.si/stella</a></li>"
         f"<li><span>Data</span><a href='{esc(base)}/leaderboard'>JSON</a> &middot; <a href='{esc(base)}/llms.txt'>llms.txt</a></li>"

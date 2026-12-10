@@ -12,7 +12,7 @@ Reading notes:
 
 - [README](https://github.com/dovel-labs/stella/blob/main/README.md): what Stella does, install, quick start, CLI commands
 - [Findings](https://github.com/dovel-labs/stella/blob/main/docs/FINDINGS.md): results across six harnesses and five models, the v4 boards, limitations, and how to reproduce
-- [Report and data (Zenodo, CC BY 4.0)](https://doi.org/10.5281/zenodo.25037538): the published report, the revealed v2 scenario set, signed evidence exports and per-run logs
+- [Report and data (Zenodo, CC BY 4.0)](https://doi.org/10.5281/zenodo.25037537): the published report, the revealed v2 scenario set, signed evidence exports and per-run logs
 
 ## Design
 

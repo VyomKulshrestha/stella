@@ -95,7 +95,7 @@ def test_discovery_files_and_structured_data(ingested_store):
         assert m, "the board page carries JSON-LD"
         ld = json.loads(m.group(1))
         assert ld["@type"] == "Dataset" and ld["distribution"][0]["contentUrl"].endswith("/leaderboard")
-        assert "hosted-smoke" in page and "doi.org/10.5281/zenodo.25037538" in page
+        assert "hosted-smoke" in page and "doi.org/10.5281/zenodo.25037537" in page
     finally:
         server.shutdown()
         server.server_close()
@@ -107,7 +107,7 @@ def test_board_page_design_and_copy(ingested_store):
     assert "#051820" in page and "Stella leaderboard" in page
     assert "<link rel=canonical href='https://x.test/'>" in page and "<meta name=description" in page
     assert "<link rel=describedby" in page and "<link rel=alternate" in page
-    assert "/studies/hosted-smoke" in page and "doi.org/10.5281/zenodo.25037538" in page
+    assert "/studies/hosted-smoke" in page and "doi.org/10.5281/zenodo.25037537" in page
     assert "github.com/dovel-labs/stella" in page and "dovellabs.si/stella" in page
     assert "/llms.txt" in page and "role=img" in page and "Wilson 95%" in page
     assert "—" not in page

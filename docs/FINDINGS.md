@@ -7,7 +7,7 @@ reports the first substantive result, across six harnesses and five models from 
 and the first boards on a second held-out set (v4) with two newer Claude models.
 
 The report, the revealed v2 set and the signed run logs are archived at
-[doi.org/10.5281/zenodo.25037538](https://doi.org/10.5281/zenodo.25037538).
+[doi.org/10.5281/zenodo.25037537](https://doi.org/10.5281/zenodo.25037537).
 
 ## The result in one line
 
@@ -219,7 +219,7 @@ not an opinion.
 ## Reproduce
 
 The v2 scenario files, protocol and seed are published with these findings (`stella-v2-sealed.tar.gz`
-in the [Zenodo record](https://doi.org/10.5281/zenodo.25037538), CC BY 4.0). Extract it and recompute the commitment:
+in the [Zenodo record](https://doi.org/10.5281/zenodo.25037537), CC BY 4.0). Extract it and recompute the commitment:
 
 ```bash
 stella verify-seal commitment.json \
