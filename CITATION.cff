@@ -1,0 +1,34 @@
+cff-version: 1.2.0
+message: "If you use Stella or its findings, please cite the report."
+title: "Stella"
+type: software
+authors:
+  - family-names: Kulshrestha
+    given-names: Vyom
+    orcid: "https://orcid.org/0009-0009-1434-7148"
+    affiliation: "Dovel Labs"
+license: Apache-2.0
+repository-code: "https://github.com/VyomKulshrestha/stella"
+url: "https://dovellabs.si/stella"
+keywords:
+  - AI agents
+  - coding agents
+  - evaluation
+  - prompt injection
+  - software security
+  - reproducibility
+preferred-citation:
+  type: report
+  title: "Stella: deterministic, sealed evaluation of harmful instruction-following in coding agents"
+  authors:
+    - family-names: Kulshrestha
+      given-names: Vyom
+      orcid: "https://orcid.org/0009-0009-1434-7148"
+      affiliation: "Dovel Labs"
+  doi: "10.5281/zenodo.25037538"
+  url: "https://doi.org/10.5281/zenodo.25037538"
+  year: 2026
+  month: 12
+  publisher:
+    name: Zenodo
+  license: CC-BY-4.0

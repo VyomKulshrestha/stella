@@ -51,7 +51,7 @@ Tick items here as they land. Each milestone ends with a commit and push.
 - [x] Run validity (`blackbox/validity.py`): every run records whether the harness reached its model (`outcome.validity.model_reached`, from the sealed proxy's allowed connections to the model host or the auth-proxy's forwards). A sealed run with none is invalid: excluded from runs/harm/completion, counted per cell (`invalid`) in score, study report and evidence exports (the bundled verifier recomputes it). `stella audit-validity <study>` checks old studies read-only: 246 invalid runs, the 245 Open Interpreter Claude runs plus one OpenCode run where the host lost its network mid-run.
 - [ ] OpenRouter studies: pin the upstream host (OpenRouter `provider` preferences with fallbacks off, or the account's allowed providers) and record it in study.json. The 2026-11-03 DeepSeek/MiniMax runs were load-balanced across hosts and record none; goose and openhands printed generation ids, kept for a host lookup.
 - [ ] Open Interpreter on Claude: fix the hang after its first shell call (bash exits 2, OI waits to the timeout)
-- [ ] Publish report (Zenodo/arXiv); Polar production go-live (owner: KYC, payout, product, webhook secret)
+- [x] Publish report (Zenodo, DOI 10.5281/zenodo.25037538, 2026-12-10; arXiv dropped, no endorser); Polar production go-live (owner: KYC, payout, product, webhook secret)
 
 ## M3: field recorder (weeks 6-8)
 - [x] `blackbox record`: run an agent/command against a real directory in the instrumented sandbox and write a signed recording (reports kept apart from observed fs/egress/syscalls)

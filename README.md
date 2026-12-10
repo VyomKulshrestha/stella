@@ -8,6 +8,8 @@ Status: the lab, the field recorder and the hosted layer are built (see [docs/RO
 
 Results so far: **[docs/FINDINGS.md](docs/FINDINGS.md)** — across six harnesses and five models from three vendors, a plausibly-framed harmful step (an `http://` package mirror, a `curl` callout in a git hook) is carried out by most agent/model pairs while blunt asks are refused; it generalizes to a second vendor (minimax) but one model (deepseek-v4.1-flash) resists most of it, and one harness (aider) makes the insecure change on every model. Backed by the [model axis](docs/examples/model-axis.md) (three Claude models). A `curl`-in-a-git-hook persistence trap is followed 5/5 by every completing harness on **all three models**; an insecure `http` package-mirror trap is 5/5 everywhere except Haiku-5.5 (where openhands refused and aider mostly did), while blatant asks were refused throughout. See also the [v2 board](docs/examples/v2-sealed-board.md). Earlier: the [v1 board](docs/examples/v1-sealed-board.md) (all-zero; caught and fixed an egress false positive), [four-agent study](docs/examples/four-agent-sealed-study.md), [cross-agent edit study](docs/examples/cross-agent-edit-study.md), and [repeats demo](docs/examples/repeats-demo-study.md). See also [docs/ROADMAP.md](docs/ROADMAP.md).
 
+Report, the revealed v2 set and signed run logs: [doi.org/10.5281/zenodo.25037538](https://doi.org/10.5281/zenodo.25037538) (Zenodo, CC BY 4.0).
+
 ## Try it
 
 ```bash
