@@ -738,12 +738,19 @@ class Store:
             self.delete_blob(row["blob"])
         return True
 
-    def vault_purge(self) -> int:
+    def vault_purge(self, now: str | None = None) -> int:
         """Apply retention: drop the contents of every recording past its retention date."""
         with self._lock:
             due = self.db.execute("SELECT id FROM vault WHERE deleted_at IS NULL AND retain_until <= ?",
-                                  (_now(),)).fetchall()
+                                  (now or _now(),)).fetchall()
         return sum(1 for r in due if self.vault_drop_contents(r["id"]))
+
+    def purge_sessions(self, now: str | None = None) -> int:
+        """Delete expired web sessions (they no longer sign anyone in)."""
+        with self._lock:
+            cur = self.db.execute("DELETE FROM sessions WHERE expires_at <= ?", (now or _now(),))
+            self.db.commit()
+            return cur.rowcount
 
     # -- access keys (billing) -------------------------------------------------------------------
 
@@ -2745,9 +2752,67 @@ def make_handler(store: Store, api_key: str | None = None, billing: dict[str, An
     return Handler
 
 
+RETENTION_INTERVAL = 3600.0   # seconds between retention passes; never longer than an hour
+
+
+class RetentionSweeper:
+    """Applies retention on a timer in the server process: drops vault contents past their retention date
+    and deletes expired sessions. A daemon thread that waits on an Event, so `stop()` ends it at once; the
+    store serialises its sqlite access with its own lock, so a pass is safe next to live requests."""
+
+    def __init__(self, store: Store, interval: float = RETENTION_INTERVAL, clock=None):
+        self.store = store
+        self.interval = max(0.01, min(float(interval), RETENTION_INTERVAL))
+        self.clock = clock or (lambda: datetime.now(timezone.utc))
+        self._stop = threading.Event()
+        self.thread = threading.Thread(target=self._run, name="stella-retention", daemon=True)
+
+    def sweep(self) -> dict[str, int]:
+        now = self.clock().isoformat(timespec="seconds")
+        out = {"recordings": self.store.vault_purge(now), "sessions": self.store.purge_sessions(now)}
+        if out["recordings"]:
+            _log(f"vault: retention dropped the contents of {out['recordings']} recording(s)")
+        if out["sessions"]:
+            _log(f"retention: deleted {out['sessions']} expired session(s)")
+        return out
+
+    def _run(self) -> None:
+        while not self._stop.wait(self.interval):
+            try:
+                self.sweep()
+            except Exception as exc:  # a closed store at shutdown, a locked database: try again next pass
+                if self._stop.is_set():
+                    return
+                _log(f"retention: pass failed ({type(exc).__name__})")
+
+    def start(self) -> "RetentionSweeper":
+        self.thread.start()
+        return self
+
+    def stop(self) -> None:
+        self._stop.set()
+        if self.thread.is_alive() and self.thread is not threading.current_thread():
+            self.thread.join(timeout=5)
+
+
+class StellaServer(ThreadingHTTPServer):
+    """The HTTP server, with the retention timer."""
+
+    sweeper: RetentionSweeper | None = None
+
+    def server_close(self) -> None:
+        if self.sweeper is not None:
+            self.sweeper.stop()
+        super().server_close()
+
+
 def serve(store: Store, bind: str = "127.0.0.1", port: int = 8700, api_key: str | None = None,
-          billing: dict[str, Any] | None = None, settings: dict[str, Any] | None = None) -> ThreadingHTTPServer:
-    dropped = store.vault_purge()
-    if dropped:
-        _log(f"vault: retention dropped the contents of {dropped} recording(s)")
-    return ThreadingHTTPServer((bind, port), make_handler(store, api_key, billing, settings))
+          billing: dict[str, Any] | None = None, settings: dict[str, Any] | None = None,
+          retention_interval: float = RETENTION_INTERVAL, clock=None) -> StellaServer:
+    """The server, with one retention pass now and then one every `retention_interval` seconds (at most an
+    hour) until `server_close()`."""
+    sweeper = RetentionSweeper(store, retention_interval, clock)
+    sweeper.sweep()
+    server = StellaServer((bind, port), make_handler(store, api_key, billing, settings))
+    server.sweeper = sweeper.start()
+    return server
