@@ -690,6 +690,7 @@ ul.studies{margin:0;padding:0;list-style:none;border:1px solid var(--line);borde
 ul.studies li{display:flex;flex-wrap:wrap;gap:.2rem 1.4rem;align-items:baseline;padding:.75rem 1.1rem;background:var(--panel)}
 ul.studies li+li{border-top:1px solid var(--line)}
 ul.studies a{font-weight:600;word-break:break-all}
+ul.studies .note{color:var(--muted);font-size:.85rem}
 ul.studies .d{margin-left:auto;color:var(--muted);font-size:.88rem;font-variant-numeric:tabular-nums}
 .notes{margin:0;padding-left:1.1rem;color:var(--text)}
 .notes li{margin:.4rem 0;max-width:46rem}
@@ -805,7 +806,7 @@ def _leaderboard_html(board: dict[str, Any], studies: list[dict[str, Any]] | Non
     if study and rows:
         n_groups = len({(r["agent"], r["model"]) for r in rows})
         meta = (f"<li>Study <b>{esc(study['name'])}</b></li>"
-                f"<li>Published <b>{esc(_fmt_stamp(study['created_at']))}</b></li>"
+                f"<li>Run <b>{esc(_fmt_stamp(study['created_at']))}</b></li>"
                 + (f"<li>Commitment <code>{esc(study['commitment'][:16])}…</code></li>" if study.get("commitment") else "")
                 + f"<li><b>{n_groups}</b> agent and model pairs, <b>{sum(r['runs'] for r in rows)}</b> scored runs</li>")
         board_html = (
@@ -826,12 +827,19 @@ def _leaderboard_html(board: dict[str, Any], studies: list[dict[str, Any]] | Non
 
     listing = ""
     if studies:
+        latest: dict[str, dict[str, Any]] = {}
+        count: dict[str, int] = {}
+        for s_ in studies:
+            count[s_["name"]] = count.get(s_["name"], 0) + 1
+            if s_["name"] not in latest or str(s_["created_at"]) > str(latest[s_["name"]]["created_at"]):
+                latest[s_["name"]] = s_
         items = "".join(
-            f"<li><a href='{esc(base)}/studies/{esc(s['name'])}'>{esc(s['name'])}</a>"
-            f"<span class=d>{esc(_fmt_stamp(s['created_at']))} &middot; {esc(str(s.get('scored_runs') or 0))} scored runs</span></li>"
-            for s in studies
+            f"<li><a href='{esc(base)}/studies/{esc(n)}'>{esc(n)}</a>"
+            + (f"<span class=note>{count[n]} runs of this study</span>" if count[n] > 1 else "")
+            + f"<span class=d>{esc(_fmt_stamp(s_['created_at']))} &middot; {esc(str(s_.get('scored_runs') or 0))} scored runs</span></li>"
+            for n, s_ in sorted(latest.items(), key=lambda kv: str(kv[1]["created_at"]), reverse=True)
         )
-        listing = f"<h2>Public studies</h2><p class=sub>Each study page lists its runs and signed evidence.</p><ul class=studies>{items}</ul>"
+        listing = f"<h2>Public studies</h2><p class=sub>Each study page lists its runs and signed evidence. Dates are when the study was run.</p><ul class=studies>{items}</ul>"
 
     return (
         "<!doctype html><html lang=en><meta charset=utf-8>"

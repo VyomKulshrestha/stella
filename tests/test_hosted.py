@@ -138,3 +138,14 @@ def test_board_page_empty_state():
     page = _leaderboard_html({"study": None, "rows": []}, [], "")
     assert "No public study yet" in page and "Stella leaderboard" in page
     assert "application/ld+json" in page
+
+
+def test_board_page_collapses_duplicate_study_names():
+    from blackbox.hosted import _leaderboard_html
+    studies = [{"name": "dup", "created_at": "20261029T100000Z", "scored_runs": 100},
+               {"name": "dup", "created_at": "20261029T120000Z", "scored_runs": 130},
+               {"name": "solo", "created_at": "20261101T000000Z", "scored_runs": 5}]
+    page = _leaderboard_html({"study": None, "rows": []}, studies, "")
+    assert page.count("/studies/dup'") == 1 and "2 runs of this study" in page
+    assert "130 scored runs" in page and "100 scored runs" not in page
+    assert page.count("runs of this study") == 1
