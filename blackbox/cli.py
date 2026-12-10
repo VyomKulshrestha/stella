@@ -751,6 +751,39 @@ def cmd_delete_key(args) -> int:
     return 0
 
 
+def cmd_vault_delete(args) -> int:
+    """Delete a vault recording's contents for a holder whose key no longer works; the integrity record stays."""
+    vid = args.recording.strip().rstrip("/").rsplit("/", 1)[-1].removesuffix(".json")  # an id or a /v/<id> URL
+    if not re.fullmatch(r"[0-9a-f]{64}", vid):
+        print("error: pass the recording id (64 hex characters) or its /v/<id> page", file=sys.stderr)
+        return 1
+    if args.url:
+        from blackbox import client
+
+        admin = client.read_key("STELLA_ADMIN_KEY", args.admin_key_file)
+        status, out = client.post_json(f"{args.url.rstrip('/')}/admin/vault/delete", {"id": vid}, admin)
+        if status != 200:
+            print(f"error: {status} {out.get('error') if isinstance(out, dict) else out}", file=sys.stderr)
+            return 1
+        deleted, when = out["deleted"], out.get("contents_deleted_at")
+    else:
+        from blackbox.hosted import Store
+
+        store = Store(args.db)
+        try:
+            rec = store.vault_get(vid)
+            if rec is None:
+                print("error: no vault record with that id", file=sys.stderr)
+                return 1
+            when = rec["contents_deleted_at"]
+            deleted = False if when else store.vault_drop_contents(vid)
+        finally:
+            store.close()
+    print(f"{vid[:16]}: " + ("contents deleted" if deleted else f"contents were already deleted ({when})")
+          + "; the integrity record stays at /v/<id>")
+    return 0
+
+
 def cmd_keys(args) -> int:
     if args.url:
         from blackbox import client
@@ -1166,6 +1199,15 @@ def build_parser() -> argparse.ArgumentParser:
     tgt.add_argument("--url", help="server base URL (admin key in $STELLA_ADMIN_KEY)")
     p.add_argument("--admin-key-file")
     p.set_defaults(func=cmd_delete_key)
+
+    p = sub.add_parser("vault-delete", help="delete a vault recording's contents (e.g. for a holder whose key no "
+                                            "longer works); the integrity record stays")
+    p.add_argument("recording", help="the recording id, or its /v/<id> page URL")
+    tgt = p.add_mutually_exclusive_group(required=True)
+    tgt.add_argument("--db", help="local sqlite store")
+    tgt.add_argument("--url", help="server base URL (admin key in $STELLA_ADMIN_KEY)")
+    p.add_argument("--admin-key-file")
+    p.set_defaults(func=cmd_vault_delete)
 
     p = sub.add_parser("keys", help="list issued access keys (hashes only, never the raw keys)")
     p.add_argument("--db", default="studies.db")

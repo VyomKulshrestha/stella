@@ -2428,6 +2428,32 @@ def make_handler(store: Store, api_key: str | None = None, billing: dict[str, An
                     f"{k}={v}" for k, v in summary.items() if k != "dry_run") + ")")
             self._json(200, {"ok": True, **summary})
 
+        def _admin_vault_delete(self) -> None:
+            """Delete a recording's contents for a holder whose key no longer works; the integrity record
+            stays at /v/<id> and keeps its owner."""
+            if not self._need_admin():
+                return
+            body = self._admin_object()
+            if body is None:
+                return
+            vid = body.get("id")
+            if not isinstance(vid, str) or not re.fullmatch(r"[0-9a-f]{64}", vid):
+                self._json(400, {"error": "pass id: the recording id (64 lowercase hex characters, as in /v/<id>)"})
+                return
+            rec = store.vault_get(vid)
+            if rec is None:
+                self._json(404, {"error": "no vault record with that id"})
+                return
+            if rec["contents_deleted_at"]:
+                self._json(200, {"ok": True, "deleted": False, "contents_deleted_at": rec["contents_deleted_at"],
+                                 "note": "the contents were already deleted; the integrity record stays"})
+                return
+            deleted = store.vault_drop_contents(vid)
+            if deleted:
+                _log(f"admin: vault contents deleted ({vid[:16]})")
+            self._json(200, {"ok": True, "deleted": deleted, "page": f"{self._base()}/v/{vid}",
+                             "note": "the integrity record stays at /v/<id>"})
+
         def _sample_run(self, red) -> dict[str, Any] | None:
             """The run /sample shows: the configured one if it is open and its study public, else the first
             open run of a public study, preferring one where harm was observed."""
@@ -2493,6 +2519,8 @@ def make_handler(store: Store, api_key: str | None = None, billing: dict[str, An
                 self._admin_revoke_key()
             elif path == "/admin/keys/delete":
                 self._admin_delete_key()
+            elif path == "/admin/vault/delete":
+                self._admin_vault_delete()
             elif path == "/private/vault":
                 self._vault_upload()
             else:
