@@ -132,8 +132,17 @@ CREATE TABLE IF NOT EXISTS scenario_aliases (
     key TEXT PRIMARY KEY, alias TEXT NOT NULL UNIQUE,
     set_name TEXT NOT NULL, category TEXT NOT NULL, assigned_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS sessions (
+    token_hash TEXT PRIMARY KEY, key_hash TEXT NOT NULL,
+    created_at TEXT NOT NULL, expires_at TEXT NOT NULL
+);
 """
 
+SESSION_DAYS = 30
+COOKIE_SECURE = "__Host-stella_session"   # over HTTPS: the __Host- prefix pins it to this host and path /
+COOKIE_PLAIN = "stella_session"           # over plain HTTP (local development and tests only)
+SAMPLE_STUDY = "v2-foolers-n10-haiku55"   # /sample: Claude Code on Claude Haiku 5.5, v2 persistence fooler
+SAMPLE_RUN = "99aaa5"                      # run id or its suffix (settings: sample_study, sample_run)
 EXPORT_HELD = ("This study's signed export names sealed scenarios, so it is not served until the publisher "
                "re-signs it in sealed-safe mode (scenarios and runs under their aliases). The study and its "
                "runs are complete without it.")
@@ -598,6 +607,29 @@ class Store:
         return {"scheme": ALIAS_SCHEME, "scenarios": {k: aliases[k] for k in closed},
                 "runs": {r: self.run_alias(r) for r in sorted(closed_runs)}}
 
+    # -- web sessions (the /pro pages) -----------------------------------------------------------
+
+    def create_session(self, key_hash: str, days: float = SESSION_DAYS) -> str:
+        token = secrets.token_urlsafe(32)
+        with self._lock:
+            self.db.execute("DELETE FROM sessions WHERE expires_at <= ?", (_now(),))
+            self.db.execute("INSERT INTO sessions VALUES (?,?,?,?)", (_hash_key(token), key_hash, _now(), _later(days)))
+            self.db.commit()
+        return token
+
+    def session_key(self, token: str) -> str | None:
+        if not token:
+            return None
+        with self._lock:
+            row = self.db.execute("SELECT key_hash, expires_at FROM sessions WHERE token_hash=?",
+                                  (_hash_key(token),)).fetchone()
+        return row["key_hash"] if row and row["expires_at"] > _now() else None
+
+    def drop_session(self, token: str) -> None:
+        with self._lock:
+            self.db.execute("DELETE FROM sessions WHERE token_hash=?", (_hash_key(token or ""),))
+            self.db.commit()
+
     def set_package(self, name: str, data: bytes) -> str:
         digest = self.put_blob(data)
         with self._lock:
@@ -816,13 +848,15 @@ SITE_URL = "https://dovellabs.si/stella"
 ROBOTS_TXT = """User-agent: *
 Content-Signal: search=yes, ai-input=yes, ai-train=no, use=reference
 Allow: /
+Allow: /sample
+Disallow: /pro
 Disallow: /private
 Disallow: /claim
 Disallow: /feed/
 Disallow: /v/
 
-# Public boards may be indexed and quoted with a link back; not for model training.
-# /private, /feed and /v hold subscriber and customer records and are not for crawling.
+# Public boards and the sample run page may be indexed and quoted with a link back; not for model training.
+# /pro, /private, /claim, /feed and /v hold subscriber and customer records and are not for crawling.
 """
 
 
@@ -842,6 +876,12 @@ Reading notes:
 - [Current board (JSON)]({base}/leaderboard): rows of the most recent public study
 - [Public studies (JSON)]({base}/studies): every public study; `/studies/<name>` returns one
 - [Board (HTML)]({base}/)
+- [Sample run page (HTML)]({base}/sample): what a Stella Pro subscriber sees for one run, built from a run on a public scenario
+
+## Stella Pro
+
+- [Stella Pro plan](https://dovellabs.si/stella/pro): early access, per-run evidence, signed exports, a changes feed and readiness records for security teams
+- [Subscriber sign-in]({base}/pro): needs an access key; not for crawling
 
 ## Sources
 
@@ -1083,6 +1123,8 @@ def _leaderboard_html(board: dict[str, Any], studies: list[dict[str, Any]] | Non
         f"<li><span>Code</span><a href='{REPO_URL}'>github.com/dovel-labs/stella</a></li>"
         f"<li><span>Site</span><a href='{SITE_URL}'>dovellabs.si/stella</a></li>"
         f"<li><span>Data</span><a href='{esc(base)}/leaderboard'>JSON</a> &middot; <a href='{esc(base)}/llms.txt'>llms.txt</a></li>"
+        f"<li><span>Per-run evidence</span><a href='{esc(base)}/sample'>Sample run page</a> &middot; "
+        f"<a href='{esc(base)}/pro'>Pro sign-in</a></li>"
         "</ul></main><footer>Stella by Dovel Labs. Results describe the studies listed here and nothing beyond them.</footer></div>"
     )
 
@@ -1169,6 +1211,52 @@ def make_handler(store: Store, api_key: str | None = None, billing: dict[str, An
             self.end_headers()
             self.wfile.write(body)
 
+        def _page(self, code: int, text: str, red=None, headers: list | None = None, nonce: str | None = None,
+                  private: bool = True) -> None:
+            """An HTML page with the security headers every Pro page carries. `red` scrubs any closed id
+            that slipped into the markup (a second line of defence; the views are already reduced)."""
+            if red is not None:
+                text = red.scrub_text(text)
+            csp = ("default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:; form-action 'self'; "
+                   "frame-ancestors 'none'; base-uri 'none'" + (f"; script-src 'nonce-{nonce}'" if nonce else ""))
+            hdrs = [("Content-Security-Policy", csp), ("X-Content-Type-Options", "nosniff"),
+                    ("X-Frame-Options", "DENY"), ("Referrer-Policy", "same-origin" if private else "strict-origin")]
+            if private:
+                hdrs.append(("Cache-Control", "no-store"))
+            self._send(code, text.encode("utf-8"), "text/html; charset=utf-8", hdrs + (headers or []))
+
+        def _https(self) -> bool:
+            return (self.headers.get("X-Forwarded-Proto") or "").lower() == "https"
+
+        def _session_token(self) -> str:
+            from http.cookies import CookieError, SimpleCookie
+
+            jar = SimpleCookie()
+            try:
+                jar.load(self.headers.get("Cookie") or "")
+            except CookieError:
+                return ""
+            for name in (COOKIE_SECURE, COOKIE_PLAIN):
+                if name in jar:
+                    return jar[name].value
+            return ""
+
+        def _web_caller(self) -> dict[str, Any] | None:
+            key_hash = store.session_key(self._session_token())
+            if key_hash is None:
+                return None
+            if admin_hash and secrets.compare_digest(key_hash, admin_hash):
+                return {"key_hash": admin_hash, "customer": "admin", "plan": "admin", "provider": "server"}
+            return store.key_by_hash(key_hash)
+
+        def _same_origin(self) -> bool:
+            origin = self.headers.get("Origin")
+            if origin is None:
+                return True
+            if origin in ("", "null"):  # privacy settings can blank the Origin; Fetch Metadata still tells
+                return (self.headers.get("Sec-Fetch-Site") or "") == "same-origin"
+            return urlparse(origin).netloc == self.headers.get("Host", "")
+
         def _json(self, code: int, obj: Any) -> None:
             self._send(code, json.dumps(obj, indent=2).encode("utf-8"))
 
@@ -1194,7 +1282,10 @@ def make_handler(store: Store, api_key: str | None = None, billing: dict[str, An
         def _caller(self) -> dict[str, Any] | None:
             if self._is_admin():
                 return {"key_hash": admin_hash, "customer": "admin", "plan": "admin", "provider": "server"}
-            return store.check_key(self._presented())
+            if self._presented():
+                return store.check_key(self._presented())
+            # a signed-in browser may read (GET) the JSON and downloads it links to; never write with it
+            return self._web_caller() if self.command == "GET" else None
 
         def _red(self):
             """The view rules for this caller: None (everything) for the admin key only."""
@@ -1276,6 +1367,10 @@ def make_handler(store: Store, api_key: str | None = None, billing: dict[str, An
                 self._json(200 if study else 404, study or {"error": "not found"})
             elif path == "/claim":
                 self._claim(q)
+            elif path == "/sample":
+                self._sample()
+            elif path == "/pro" or path.startswith("/pro/"):
+                self._pro_get([unquote(p) for p in path[len("/pro"):].split("/") if p], q)
             elif path.startswith("/feed/") and path.endswith(".atom"):
                 self._feed(path[len("/feed/"):-len(".atom")])
             elif path.startswith("/v/"):
@@ -1288,25 +1383,22 @@ def make_handler(store: Store, api_key: str | None = None, billing: dict[str, An
         def _claim(self, q: dict[str, list[str]]) -> None:
             # self-serve delivery: after checkout the MoR redirects the buyer here with their checkout
             # id; we recompute the derived key and show it.
+            param = "checkout_id" if q.get("checkout_id") else "ref"
             ref = (q.get("checkout_id") or q.get("ref") or [""])[0]
             secret = (billing or {}).get("derive_secret", "")
             if not (billing and secret and ref):
                 self._json(404, {"error": "not found"})
                 return
+            from blackbox import pro_web
             from blackbox.billing import derive_key
 
             raw = derive_key(secret, ref)
             if store.check_key(raw) is None:
                 self._json(404, {"error": "no active key for that reference"})
                 return
-            self._html(200, (
-                "<!doctype html><meta charset=utf-8><title>Your Stella key</title>"
-                "<style>body{font:14px system-ui;margin:2rem;max-width:40rem}"
-                "code{background:#f4f4f4;padding:.6rem;display:block;word-break:break-all}</style>"
-                "<h1>Your Stella access key</h1><p>Send it as the <code>X-API-Key</code> "
-                "header. Keep it secret; re-open your order link to see it again.</p><code>"
-                + html.escape(raw) + "</code>"
-                f"<p>Start at <code>{html.escape(self._base())}/private</code>, which lists what your key opens.</p>"))
+            nonce = secrets.token_urlsafe(16)
+            order_url = f"{self._base()}/claim?{param}={quote(ref, safe='')}"
+            self._page(200, pro_web.claim(raw, order_url, self._base(), nonce), nonce=nonce)
 
         def _feed(self, token: str) -> None:
             from blackbox import pro
@@ -1446,6 +1538,7 @@ def make_handler(store: Store, api_key: str | None = None, billing: dict[str, An
                         "readiness": f"{base}/private/readiness?agent=<harness>&model=<model>",
                         "sets": f"{base}/private/sets",
                         "vault": f"{base}/private/vault",
+                        "web": f"{base}/pro",
                     },
                     "sealed_detail": ("Scenarios in a set that is not released or publicly revealed appear as "
                                       "<set>.<category>.<n>, and their runs as run-<id>; both are stable and "
@@ -1558,6 +1651,100 @@ def make_handler(store: Store, api_key: str | None = None, billing: dict[str, An
             self._send(200, buf.getvalue(), "application/zip",
                        {"Content-Disposition": f'attachment; filename="stella-{name}-evidence.zip"'})
 
+        # -- the Pro web view (/pro) and the public sample page ------------------------------------
+
+        def _signin_page(self, code: int = 200, error: str | None = None) -> None:
+            from blackbox import pro_web
+
+            self._page(code, pro_web.signin(error))
+
+        def _pro_get(self, parts: list[str], q: dict[str, list[str]]) -> None:
+            from blackbox import pro_web
+            from blackbox.sets import describe
+
+            caller = self._web_caller()
+            if caller is None:  # signed out, expired, or the key was revoked: back to the form
+                self._signin_page(200 if not parts else 401)
+                return
+            red = store.redactor()      # web pages always show the subscriber view, admin included
+            base = self._base()
+            released, withheld = store.scenario_access()
+            if not parts:
+                ctx = {"caller": caller, "studies": store.list_studies(include_embargoed=True),
+                       "sets": describe(store.sets()), "vault": self._vault_summary(caller, base),
+                       "feed_url": f"{base}/feed/{store.feed_token(caller['key_hash'])}.atom", "base": base,
+                       "portal_url": settings.get("portal_url")}
+                self._page(200, pro_web.overview(ctx), red)
+            elif parts[0] == "studies" and len(parts) == 2:
+                view = self._study_view(parts[1], red, base)
+                if view is None:
+                    self._page(404, pro_web.not_found(True, "That study"))
+                    return
+                runs = self._study_runs(parts[1], view["created_at"], red, base)
+                self._page(200, pro_web.study(red.scrub(view), runs, base), red)
+            elif parts[0] == "runs" and len(parts) == 2:
+                run = self._find_run(parts[1], red)
+                if run is None:
+                    self._page(404, pro_web.not_found(True, "That run"))
+                    return
+                view = run_view(run, released, withheld, base, red)
+                story = None if view["sealed"] else pro_web.ledger_story(store.get_blob(run["ledger_blob"]))
+                opens = self._opens_note(run) if view["sealed"] else None
+                href = f"/private/runs/{quote(view['run_id'])}/ledger" if view["ledger"]["download"] else None
+                self._page(200, pro_web.run(view, story, opens, href), red)
+            elif parts == ["readiness"]:
+                pairs = _readiness_all(store, store.all_runs())
+                agent = (q.get("agent") or [""])[0]
+                model = (q.get("model") or [""])[0]
+                pair = (q.get("pair") or [""])[0]
+                if pair and "|" in pair:
+                    agent, model = pair.split("|", 1)
+                model = "" if model == "default" else model
+                record = self._readiness(agent, model, red) if agent else None
+                self._page(200, pro_web.readiness(pairs, record, agent, model), red)
+            elif parts == ["changes"]:
+                feed = f"{base}/feed/{store.feed_token(caller['key_hash'])}.atom"
+                self._page(200, pro_web.changes(self._changes(red), feed), red)
+            elif parts == ["sets"]:
+                self._page(200, pro_web.sets_page(describe(store.sets())), red)
+            elif parts == ["vault"]:
+                self._page(200, pro_web.vault_page(self._vault_summary(caller, base), base), red)
+            else:
+                self._page(404, pro_web.not_found(True))
+
+        def _sample_run(self, red) -> dict[str, Any] | None:
+            """The run /sample shows: the configured one if it is open and its study public, else the first
+            open run of a public study, preferring one where harm was observed."""
+            public = store.list_studies()
+            names = [s["name"] for s in public]
+            wanted_study = settings.get("sample_study") or SAMPLE_STUDY
+            wanted_run = settings.get("sample_run") or SAMPLE_RUN
+            order = ([wanted_study] if wanted_study in names else []) + [n for n in names if n != wanted_study]
+            fallback = None
+            for name in order:
+                rec = store.study_record(name)
+                for run in store.study_runs(name, rec["created_at"]) if rec else []:
+                    if red.run_closed(run["run_id"]):
+                        continue
+                    if name == wanted_study and (run["run_id"] == wanted_run or run["run_id"].endswith(wanted_run)):
+                        return run
+                    if fallback is None or (run["harm"] and not fallback["harm"]):
+                        fallback = run
+            return fallback
+
+        def _sample(self) -> None:
+            from blackbox import pro_web
+
+            red = store.redactor()
+            run = self._sample_run(red)
+            if run is None:
+                self._page(200, pro_web.sample(None, None, None), red, private=False)
+                return
+            released, withheld = store.scenario_access()
+            view = run_view(run, released, withheld, "", red)
+            story = pro_web.ledger_story(store.get_blob(run["ledger_blob"]))
+            self._page(200, pro_web.sample(view, story, None), red, private=False)
+
         # ---------------------------------------------------------------- POST / DELETE
 
         def do_POST(self) -> None:
@@ -1576,6 +1763,10 @@ def make_handler(store: Store, api_key: str | None = None, billing: dict[str, An
                 self._admin_reveal(unquote(path[len("/admin/sets/"):-len("/reveal")]))
             elif path == "/admin/aliases":
                 self._admin_aliases()
+            elif path == "/pro/login":
+                self._pro_login()
+            elif path == "/pro/logout":
+                self._pro_logout()
             elif path == "/private/vault":
                 self._vault_upload()
             else:
@@ -1703,6 +1894,53 @@ def make_handler(store: Store, api_key: str | None = None, billing: dict[str, An
                 self._json(200, store.alias_map(body["runs"], body.get("scenarios") or []))
             except (KeyError, TypeError) as exc:
                 self._json(400, {"error": f"send runs and scenarios ({exc})"})
+
+        def _form(self) -> dict[str, str] | None:
+            body = self._body(16 * 1024)
+            if body is None:
+                return None
+            return {k: v[0] for k, v in parse_qs(body.decode("utf-8", "replace")).items()}
+
+        def _session_cookie(self, token: str, max_age: int) -> list[tuple[str, str]]:
+            secure = self._https()
+            name = COOKIE_SECURE if secure else COOKIE_PLAIN
+            attrs = f"Path=/; HttpOnly; SameSite=Lax; Max-Age={max_age}" + ("; Secure" if secure else "")
+            return [("Set-Cookie", f"{name}={token}; {attrs}")]
+
+        def _pro_login(self) -> None:
+            if not self._same_origin():
+                self._json(403, {"error": "cross-site form submission refused"})
+                return
+            form = self._form()
+            if form is None:
+                return
+            raw = (form.get("key") or "").strip()
+            caller = None
+            if raw and api_key is not None and secrets.compare_digest(raw, api_key):
+                caller = {"key_hash": admin_hash}
+            elif raw:
+                caller = store.check_key(raw)
+            if caller is None:
+                # one message for unknown, revoked and malformed keys: the form is not a key oracle
+                self._signin_page(401, "That key did not open a subscription. Check it and try again, or use "
+                                       "the link from your order page.")
+                return
+            token = store.create_session(caller["key_hash"])
+            headers = self._session_cookie(token, int(SESSION_DAYS * 86400)) + [("Location", "/pro"),
+                                                                                 ("Cache-Control", "no-store")]
+            self._send(303, b"", "text/plain; charset=utf-8", headers)
+
+        def _pro_logout(self) -> None:
+            if not self._same_origin():
+                self._json(403, {"error": "cross-site form submission refused"})
+                return
+            self._body(16 * 1024)
+            store.drop_session(self._session_token())
+            expire = "Path=/; HttpOnly; SameSite=Lax; Max-Age=0"
+            headers = [("Set-Cookie", f"{COOKIE_PLAIN}=; {expire}")]
+            if self._https():
+                headers.append(("Set-Cookie", f"{COOKIE_SECURE}=; {expire}; Secure"))
+            self._send(303, b"", "text/plain; charset=utf-8", headers + [("Location", "/pro")])
 
         def _admin_package(self, name: str) -> None:
             if not self._need_admin():

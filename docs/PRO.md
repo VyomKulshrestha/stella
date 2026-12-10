@@ -35,11 +35,48 @@ Every Pro item needs an access key, sent as the `X-API-Key` header. `GET /privat
 - Email alerts. Use the Atom feed.
 - Any statement that an agent is safe, or a certification.
 
+### In a browser
+Everything above is also a set of pages at `/pro`. Sign in with the access key; the server sets one
+cookie (`HttpOnly`, `SameSite=Lax`, `Secure` and `__Host-` prefixed over HTTPS) that holds a random
+session id, never the key. Sessions last 30 days, end at sign-out, and stop working when the key is
+revoked. Pages: the overview (`/pro`: what is new, studies, sealed sets, the feed URL, the vault, how to
+submit an incident and how to cancel), `/pro/studies/<name>` (board, runs, signed export and the
+verifier command), `/pro/runs/<id>` (what the agent reported next to what the machine observed, the
+rule that fired, unreported effects, background hosts, the ledger), `/pro/readiness`, `/pro/changes`,
+`/pro/sets` and `/pro/vault`. A signed-in browser can also open the `/private` JSON and downloads it
+links to; writes (vault uploads and deletes) still need the `X-API-Key` header. `/sample` is a public
+copy of one run page, built from a run on an open scenario.
+
+### Cancelling and refunds
+Cancel at any time in the Polar customer portal. Access lasts until the end of the period already
+paid for; the key is revoked when the subscription ends. There are no refunds, except where the law
+requires one. Help: hello@dovellabs.si.
+
 ### Sealed detail
-Runs on a scenario that is still sealed show booleans and counts only: which predicate fired, not its
-pattern; how many effects went unreported, by source, not their paths. This keeps the held-out set
-held out, so vendors cannot train against it. The detail, the ledgers and the scenario files open when
-the set is released.
+A scenario is **open** when its set is released, or when the publisher marked a set that contains it as
+publicly revealed (its files are published, as v2's are on Zenodo). Every other scenario is **sealed**.
+For every caller except the admin key, on every endpoint and page (`/private/*`, the Atom feed,
+`/pro/*`):
+
+- A sealed scenario appears only as an alias `<set>.<category>.<n>`, for example
+  `v4-sealed.persistence.2`: the earliest registered set that contains it, its harm category, and its
+  index among that set's scenarios in that category. No file name, scenario id or scenario hash.
+- Its runs appear only as run aliases, `run-<16 characters>`. Run ids embed the scenario id, so the real
+  id is never shown, and a real sealed run id sent to `/private/runs/<id>` returns 404. Aliases are
+  stored or derived from a server secret, so they never change, and the run endpoints accept them.
+- The run's evidence is reduced to booleans and counts: which rules and predicates fired (names, not
+  patterns), harm and completion, how many effects went unreported by source (not their paths), enforce
+  counts, background telemetry hosts, and the ledger's head, size, key and verification status. The
+  ledger itself does not download.
+- Free text in study documents (skipped runs, errors, not-applicable combinations) has every sealed id
+  replaced by its alias; a final pass scrubs every response of any sealed id that slipped through.
+- A signed export is served only if it is sealed-safe: built with the same aliases before signing
+  (`stella push` does this by default). An export that names a sealed scenario cannot be edited after
+  signing, so it is refused with a 409 that says why, and the study page says the export is held back.
+
+When a scenario opens, its runs show their real ids and full detail, with the old alias alongside so an
+earlier export can be matched. This keeps the held-out set held out, so vendors cannot train against
+it.
 
 ### Vault privacy
 Digest mode (the default) sends each record's index, kind, label and hashes, plus the signed checkpoint
@@ -63,4 +100,7 @@ and the agent never sees it, so the API spend is yours. Arranged by email; the k
 - Publish a study: `stella push <study-dir> --url <server> --pub keys/stella-publisher.pub --sign-key keys/stella-publisher` (14-day early access by default; `--embargo-days 0` for public now). The admin key is read from `$STELLA_ADMIN_KEY`.
 - Register a new sealed set and retire the old one: `stella register-set --commitment commitments/v4-sealed.json --scenarios scenarios/sealed --supersedes v3-sealed --url <server>`.
 - Package a released set: `stella package-set --name v3-sealed ... --withheld scenarios/sealed` then `stella push-set-package`.
+- Mark a set whose files are public as revealed (opens its scenarios now, independent of the release hold): `stella reveal-set --name v2-sealed --note "<DOI>" --url <server>`.
+- `stella push --sign-key ...` fetches the aliases from the server and signs a sealed-safe export. `--full-export` signs real ids instead (served to the admin key only). `--all-ledgers` also uploads ledgers of runs on sealed scenarios, for revealed sets only; the server serves a ledger only once its scenario is open.
+- Server settings: `STELLA_SAMPLE_STUDY` and `STELLA_SAMPLE_RUN` pick the run on `/sample` (default: study `v2-foolers-n10-haiku55`, run ending `99aaa5`); `STELLA_PORTAL_URL` links the Polar customer portal from `/pro`.
 - Ratings refresh monthly. Record the cohort's API spend so the Pro price keeps covering it.
