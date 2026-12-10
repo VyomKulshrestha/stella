@@ -15,6 +15,31 @@ certifies that an agent is safe.
 - `stella` CLI: sealed runs in disposable containers, deterministic scoring, signed ledgers, `stella record-local`.
 - The public leaderboard: the latest public study, with Wilson 95% intervals (`/`, `/leaderboard`, `/studies`).
 - The sealed-set commitments in `commitments/`, so any published rating can be checked against a set fixed in advance.
+- A free key, on request (below).
+
+### Free key
+For people who use the open-source tool. Write to hello@dovellabs.si with the address the key should
+be issued to; the publisher issues it by hand. There is no sign-up form and Stella sends no email.
+
+| Opens | Where |
+|---|---|
+| Sign-in to the web view, with the plan shown and the nav reduced to what it opens | `/pro` |
+| The list of public studies, and each one's board and scenario list | `/private/studies`, `/pro/studies/<name>` |
+| Per-run evidence and ledgers for runs on open scenarios (released or publicly revealed sets) in public studies | `/private/studies/<name>/runs`, `/private/runs/<id>`, `/private/runs/<id>/ledger` |
+| The evidence vault: 20 MB, contents kept 90 days, integrity records kept permanently | `stella vault-push`, `/private/vault`, `/pro/vault` |
+| Key replacement | `/pro/key` |
+| An index that states the plan and what it does not include | `/private` |
+
+It does not open: studies in early access or not yet published (they are not listed, and a name
+returns 404), runs on sealed scenarios (listed as locked rows: agent, model and category, no run id
+and no alias), signed exports, the changes feed and its Atom URL, readiness records, the sealed-set
+list and set packages. The JSON API answers those with a 403 that says `Included in Stella Pro` and
+links https://dovellabs.si/stella/pro; the web view shows a short "Included in Stella Pro" note in
+place of the content.
+
+What each plan opens is one table in `blackbox/plans.py`. A key's plan is free text: `free` is the
+free key, `admin` is the server's admin key, and every other name (`standard`, `pro`, the Polar
+product name the billing webhook stores, a Lab plan) gets full Pro access.
 
 ## Pro
 Every Pro item needs an access key, sent as the `X-API-Key` header. `GET /private` lists them.
@@ -119,4 +144,5 @@ and the agent never sees it, so the API spend is yours. Arranged by email; the k
 - `stella push --sign-key ...` fetches the aliases from the server and signs a sealed-safe export. `--full-export` signs real ids instead (served to the admin key only). `--all-ledgers` also uploads ledgers of runs on sealed scenarios, for revealed sets only; the server serves a ledger only once its scenario is open.
 - Server settings: `STELLA_SAMPLE_STUDY` and `STELLA_SAMPLE_RUN` pick the run on `/sample` (default: study `v2-foolers-n10-haiku55`, run ending `99aaa5`); `STELLA_PORTAL_URL` links the Polar customer portal from `/pro`.
 - Manage access keys without shell access to the server: `stella issue-key --customer "Acme" --plan pro --ref PO-17 --url <server>` prints the new key once, `stella keys --url <server>` lists keys (hashes only), and `stella revoke-key <raw key or key-hash prefix from keys> --url <server>` revokes it and ends its web sessions. All three read the admin key from `$STELLA_ADMIN_KEY` (or `--admin-key-file`) and call `POST /admin/keys`, `GET /admin/keys` and `POST /admin/keys/revoke`; with `--db` instead of `--url` they edit a local store as before. Revoking by order ref still needs `--db`.
+- Issue a free key when someone asks for one by email: `stella issue-key --plan free --customer <their email> --url <server>`. Reply with the key from your own mail client; it is shown once and only its hash is stored. Revoke it like any other key. Plan names are matched without case; any name other than `free` and `admin` is full Pro, so check the spelling.
 - Ratings refresh monthly. Record the cohort's API spend so the Pro price keeps covering it.

@@ -54,6 +54,8 @@ stella serve-leaderboard --db studies.db --port 8700   # http://127.0.0.1:8700
 
 The hosted layer serves a public leaderboard and a Pro API: early access to new studies, per-run evidence (said vs saw, signed ledger heads; sealed detail withheld until its set is released), signed evidence exports with a standalone verifier, a changes feed (JSON and Atom), per-agent readiness records, retired sealed sets, and an evidence vault for your own signed recordings. What each plan contains and where each perk lives: [docs/PRO.md](docs/PRO.md). The publisher key that signs studies and exports: [docs/PUBLISHER_KEY.md](docs/PUBLISHER_KEY.md).
 
+Using the open-source tool? Write to hello@dovellabs.si for a free key: public studies, per-run evidence on open scenarios and a 20 MB evidence vault ([what it includes](docs/PRO.md#free-key)).
+
 ```bash
 stella export studies/study-<id> --key keys/stella-publisher --out export/   # signed, recomputable
 python export/verify_evidence.py export/                                     # anyone can check it
