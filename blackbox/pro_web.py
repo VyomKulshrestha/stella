@@ -15,7 +15,8 @@ import json
 from typing import Any
 from urllib.parse import quote, urlencode
 
-from blackbox.hosted import (_LB_CSS, _STELLA_MARK, REPO_URL, _fmt_stamp, _leaderboard_rows_html, _pct, social_tags)
+from blackbox.hosted import (_LB_CSS, _STELLA_MARK, LEGAL_LINKS, REPO_URL, TERMS_NOTE, _fmt_stamp,
+                             _leaderboard_rows_html, _pct, social_tags)
 from blackbox.plans import OFFER_URL, PLANS, Plan
 
 FULL = PLANS["pro"]
@@ -148,7 +149,7 @@ def page(title: str, h1: str, body: str, *, lede: str = "", meta: str = "", acti
            + (f"<ul class=meta>{meta}</ul>" if meta else "") + "</header>")
     foot = ("<footer>Stella by Dovel Labs. Ratings are measurements with 95% intervals on the scenarios "
             f"listed; nothing here certifies an agent. Questions: <a href='mailto:{SUPPORT}'>{SUPPORT}</a>."
-            "</footer>")
+            f"{LEGAL_LINKS}</footer>")
     js = f"<script nonce='{esc(nonce)}'>{script}</script>" if script and nonce else ""
     return f"{head}<body><div class=wrap>{top}<main>{body}</main>{foot}</div>{js}"
 
@@ -184,7 +185,7 @@ def signin(error: str | None = None) -> str:
         "spellcheck=false autocapitalize=off placeholder='stella_sk_…'>"
         "<div class=actions><button class=btn type=submit>Sign in</button></div></form>"
         "<p class=note>Signing in sets one cookie that holds a random session id, never your key. It lasts "
-        "30 days or until you sign out.</p></section>"
+        f"30 days or until you sign out.</p><p class=note>{TERMS_NOTE}</p></section>"
         "<h2>No key at hand?</h2><ul class=notes>"
         "<li>Your key is on your order page: open the link from your Polar receipt.</li>"
         f"<li>Lost both? Write to <a href='mailto:{SUPPORT}'>{SUPPORT}</a> from the address you bought with.</li>"
@@ -861,7 +862,8 @@ def claim(raw_key: str, order_url: str, base: str, nonce: str) -> str:
         "<form method=post action='/pro/login' class=actions>"
         f"<input type=hidden name=key value='{esc(raw_key)}'>"
         "<button class=btn type=submit>Open Stella Pro</button>"
-        "<span class=note>Signs you in on this browser.</span></form></section>"
+        "<span class=note>Signs you in on this browser.</span></form>"
+        f"<p class=note>{TERMS_NOTE}</p></section>"
         "<h2>Three first steps</h2><ol class=steps>"
         "<li><b>See what is new.</b> Your Pro page lists studies in early access, with the date each goes public, "
         "and when each sealed set opens.</li>"

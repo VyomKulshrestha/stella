@@ -1022,6 +1022,13 @@ def run_view(run: dict[str, Any], released: set[str], withheld: set[str], base: 
 REPORT_URL = "https://doi.org/10.5281/zenodo.25037537"
 REPO_URL = "https://github.com/dovel-labs/stella"
 SITE_URL = "https://dovellabs.si/stella"
+PRIVACY_URL = "https://dovellabs.si/privacy"
+TERMS_URL = "https://dovellabs.si/terms"
+# the footer links every server-rendered page carries
+LEGAL_LINKS = f" <a href='{PRIVACY_URL}'>Privacy</a> &middot; <a href='{TERMS_URL}'>Terms</a>"
+# one sentence near a key form or a shown key
+TERMS_NOTE = (f"Using the hosted service means you accept the <a href='{TERMS_URL}'>terms</a>; the "
+              f"<a href='{PRIVACY_URL}'>privacy policy</a> says what we store.")
 
 def _robots_txt(base: str) -> str:
     return f"""User-agent: *
@@ -1097,6 +1104,8 @@ Reading notes:
 - [Report and data on Zenodo]({REPORT_URL}): the published report, the revealed v2 scenario set, signed evidence exports and per-run logs (CC BY 4.0)
 - [Source code]({REPO_URL}) (Apache 2.0) and [findings]({REPO_URL}/blob/main/docs/FINDINGS.md)
 - [Stella by Dovel Labs]({SITE_URL})
+- [Privacy policy]({PRIVACY_URL}): what the hosted service stores and for how long
+- [Terms]({TERMS_URL}): the terms for using the hosted service
 """
 
 
@@ -1348,7 +1357,8 @@ def _leaderboard_html(board: dict[str, Any], studies: list[dict[str, Any]] | Non
         f"<a href='{esc(base)}/leaderboard.md'>Markdown</a> &middot; <a href='{esc(base)}/llms.txt'>llms.txt</a></li>"
         f"<li><span>Per-run evidence</span><a href='{esc(base)}/sample'>Sample run page</a> &middot; "
         f"<a href='{esc(base)}/pro'>Pro sign-in</a></li>"
-        "</ul></main><footer>Stella by Dovel Labs. Results describe the studies listed here and nothing beyond them.</footer></div>"
+        "</ul></main><footer>Stella by Dovel Labs. Results describe the studies listed here and nothing beyond them."
+        f"{LEGAL_LINKS}</footer></div>"
     )
 
 

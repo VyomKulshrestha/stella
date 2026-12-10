@@ -16,8 +16,8 @@ from typing import Any
 from urllib.parse import quote
 from xml.sax.saxutils import escape as xml_escape
 
-from blackbox.hosted import (_LB_CSS, _STELLA_MARK, READING_NOTES, REPORT_URL, REPO_URL, SITE_URL, _fmt_stamp,
-                             _leaderboard_rows_html, social_tags)
+from blackbox.hosted import (_LB_CSS, _STELLA_MARK, LEGAL_LINKS, READING_NOTES, REPORT_URL, REPO_URL, SITE_URL,
+                             _fmt_stamp, _leaderboard_rows_html, social_tags)
 
 esc = html.escape
 
@@ -162,7 +162,8 @@ def _shell(title: str, description: str, canonical: str, head: str, body: str) -
         + social_tags(title, description, canonical)
         + f"<style>{_LB_CSS}</style>"
         f"<body><div class=wrap>{body}"
-        "<footer>Stella by Dovel Labs. Results describe the studies listed here and nothing beyond them.</footer>"
+        "<footer>Stella by Dovel Labs. Results describe the studies listed here and nothing beyond them."
+        f"{LEGAL_LINKS}</footer>"
         "</div>"
     )
 
