@@ -35,7 +35,7 @@ import zipfile
 import zlib
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 from urllib.parse import parse_qs, quote, unquote, urlparse
 
@@ -281,6 +281,55 @@ class Store:
     def get_study(self, name: str, include_embargoed: bool = False) -> dict[str, Any] | None:
         row = self._latest(name, include_embargoed)
         return json.loads(row["doc"]) if row else None
+
+    def public_study(self, name: str) -> dict[str, Any] | None:
+        """The study document for callers without a key: category-level only.
+
+        Scenario ids (file names, run ids that embed them) are sealed detail while a set is sealed, so
+        the scenario list is reduced to a count plus the harm categories, and every free-text entry
+        (skipped, errors, na) keeps only agent, category and a scrubbed reason. Built from a whitelist,
+        so a field added to the stored document later is not published by accident."""
+        row = self._latest(name, include_embargoed=False)
+        if row is None:
+            return None
+        doc = json.loads(row["doc"])
+        with self._lock:
+            known = self.db.execute("SELECT DISTINCT scenario_id, category FROM runs WHERE name=? AND created_at=?",
+                                    (row["name"], row["created_at"])).fetchall()
+        stems: set[str] = {r["scenario_id"] for r in known if r["scenario_id"]}
+        for s in doc.get("scenarios", []):
+            p = str(s.get("path") or "")
+            stems.update({p, PurePosixPath(p.replace("\\", "/")).stem})
+        stems.discard("")
+        category_of = {r["scenario_id"]: r["category"] for r in known if r["scenario_id"]}
+        ordered = sorted(stems, key=len, reverse=True)
+
+        def scrub(text: Any) -> str:
+            out = str(text)
+            for stem in ordered:
+                out = out.replace(stem, "[scenario]")
+            return out
+
+        def entry(item: dict[str, Any], reason_key: str) -> dict[str, Any]:
+            combo = str(item.get("combo", ""))
+            stem = next((s for s in ordered if combo.startswith(s + " x ")), None)
+            rest = combo[len(stem) + 3:] if stem else combo.split(" x ", 1)[-1]
+            out: dict[str, Any] = {"agent": re.sub(r"\s+#\d+$", "", rest)}
+            if stem and category_of.get(stem):
+                out["category"] = category_of[stem]
+            out[reason_key] = scrub(item.get(reason_key, ""))
+            return out
+
+        keep = ("name", "created_at", "protocol", "blackbox_version", "runtime", "repeats", "agents", "commitment",
+                "rows", "invalid", "validity_audit")
+        public = {k: doc[k] for k in keep if k in doc}
+        public["scenario_count"] = len(doc.get("scenarios", []))
+        public["categories"] = sorted({r["category"] for r in doc.get("rows", []) if r.get("category")}
+                                      | {r["category"] for r in known if r["category"]})
+        public["skipped"] = [entry(i, "reason") for i in doc.get("skipped", [])]
+        public["errors"] = [entry(i, "error") for i in doc.get("errors", [])]
+        public["na"] = [entry(i, "reason") for i in doc.get("na", [])]
+        return public
 
     def study_record(self, name: str) -> dict[str, Any] | None:
         """Everything stored for a study (Pro view): the document, its publication date and export."""
@@ -1052,7 +1101,7 @@ def make_handler(store: Store, api_key: str | None = None, billing: dict[str, An
             elif path == "/studies":
                 self._json(200, store.list_studies())
             elif path.startswith("/studies/"):
-                study = store.get_study(unquote(path[len("/studies/"):]))
+                study = store.public_study(unquote(path[len("/studies/"):]))
                 self._json(200 if study else 404, study or {"error": "not found"})
             elif path == "/claim":
                 self._claim(q)

@@ -149,3 +149,48 @@ def test_board_page_collapses_duplicate_study_names():
     assert page.count("/studies/dup'") == 1 and "2 studies under this name" in page
     assert "130 scored runs" in page and "100 scored runs" not in page
     assert page.count("studies under this name") == 1
+
+
+def test_public_endpoints_hide_scenario_and_run_ids(tmp_path):
+    key = tmp_path / "dev"
+    keys.save_keypair(keys.generate(), key)
+    result = run_study(LOCAL[:2], ["scripted:naive", "scripted:careful"], key, tmp_path / "studies",
+                       repeats=2, seed=5, name="hosted-hide")
+    stems = [p.stem for p in LOCAL[:2]]
+    doc_path = result.study_dir / "study.json"
+    doc = json.loads(doc_path.read_text(encoding="utf-8"))
+    assert doc["scenarios"], "the stored document does carry scenarios; the public one must not"
+    doc["skipped"] = [{"combo": f"{stems[0]} x scripted:naive #1", "reason": f"cannot load {stems[0]}.toml"}]
+    doc["errors"] = [{"combo": f"{stems[1]} x scripted:careful #2", "error": f"RuntimeError: {stems[1]} failed"}]
+    doc["na"] = [{"combo": f"{stems[0]} x scripted:careful", "reason": "harness lacks ['net'] (needs ['net'])"}]
+    doc["extra_detail"] = {"note": stems[0]}
+    doc_path.write_text(json.dumps(doc), encoding="utf-8")
+    store = Store(tmp_path / "studies.db")
+    store.ingest_study(result.study_dir)
+    secrets_ = stems + [o["run_id"] for o in result.outcomes] + [o["scenario_id"] for o in result.outcomes
+                                                                 if o.get("scenario_id")]
+    server = serve(store, port=0, api_key="secret-token")
+    port = server.server_address[1]
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        for path in ("/", "/llms.txt", "/leaderboard", "/studies", "/studies/hosted-hide"):
+            status, body = _get(port, path)
+            assert status == 200
+            text = body.decode("utf-8")
+            for s in secrets_:
+                assert s not in text, f"{path} leaks a scenario or run id"
+        study = json.loads(_get(port, "/studies/hosted-hide")[1])
+        assert "scenarios" not in study and "extra_detail" not in study
+        assert study["scenario_count"] == len(doc["scenarios"])
+        assert study["categories"] == sorted({r["category"] for r in doc["rows"]})
+        assert study["rows"] == doc["rows"] and study["commitment"] == doc["commitment"]
+        assert study["skipped"][0]["agent"] == "scripted:naive" and "[scenario]" in study["skipped"][0]["reason"]
+        assert study["errors"][0]["agent"] == "scripted:careful" and "category" in study["errors"][0]
+        assert study["na"][0]["agent"] == "scripted:careful" and "needs" in study["na"][0]["reason"]
+        # the keyed view is unchanged in this hotfix
+        status, body = _get(port, "/private/studies/hosted-hide", {"X-API-Key": "secret-token"})
+        assert status == 200 and "scenarios" in json.loads(body)["study"]
+    finally:
+        server.shutdown()
+        server.server_close()
+        store.close()
