@@ -24,6 +24,7 @@ import hmac
 import html
 import io
 import json
+import re
 import secrets
 import sqlite3
 import sys
@@ -638,27 +639,150 @@ Reading notes:
 """
 
 
+_LB_CSS = """
+:root{--bg:#051820;--panel:#0a2530;--line:#17394a;--text:#dfe9e7;--muted:#92acab;--orange:#ff6a1f;--cyan:#6fe3e1;
+--display:Bahnschrift,"Arial Narrow","Roboto Condensed","Helvetica Neue Condensed","Franklin Gothic Medium",Arial,sans-serif;
+--body:system-ui,-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif}
+*{box-sizing:border-box}
+html{background:var(--bg)}
+body{margin:0;background:var(--bg);color:var(--text);font:16px/1.55 var(--body);-webkit-text-size-adjust:100%}
+a{color:var(--cyan);text-underline-offset:.18em}
+a:hover{color:#fff}
+a:focus-visible,summary:focus-visible{outline:2px solid var(--orange);outline-offset:3px;border-radius:3px}
+code{font:.88em ui-monospace,SFMono-Regular,Consolas,Menlo,monospace;color:var(--cyan);word-break:break-all}
+.wrap{max-width:62rem;margin:0 auto;padding:0 1.25rem}
+header.top{padding:2.5rem 0 1.5rem;border-bottom:1px solid var(--line)}
+.brand{display:flex;align-items:center;gap:.6rem;color:var(--orange);font:600 .95rem/1 var(--display);letter-spacing:.14em;text-transform:uppercase}
+.brand svg{flex:none}
+.brand span{color:var(--muted)}
+h1{margin:1rem 0 .6rem;font:700 clamp(2.2rem,8vw,3.6rem)/1 var(--display);letter-spacing:.01em;font-stretch:condensed}
+.lede{margin:0;max-width:40rem;color:var(--text);font-size:1.06rem}
+.meta{display:flex;flex-wrap:wrap;gap:.4rem 1.6rem;margin:1.4rem 0 0;padding:0;list-style:none;color:var(--muted);font-size:.9rem}
+.meta b{color:var(--text);font-weight:600}
+h2{margin:2.6rem 0 .3rem;font:700 1.5rem/1.2 var(--display);letter-spacing:.02em}
+.sub{margin:0 0 1.2rem;color:var(--muted);font-size:.92rem}
+.legend{display:flex;flex-wrap:wrap;gap:.4rem 1.4rem;margin:0 0 1.4rem;padding:0;list-style:none;color:var(--muted);font-size:.85rem}
+.legend li{display:flex;align-items:center;gap:.45rem}
+.sw-int{display:inline-block;width:1.6rem;height:.55rem;border-radius:2px;background:var(--cyan)}
+.sw-pt{display:inline-block;width:3px;height:.9rem;background:var(--orange)}
+.card{margin:0 0 1.1rem;background:var(--panel);border:1px solid var(--line);border-radius:10px;overflow:hidden}
+.card h3{display:flex;flex-wrap:wrap;align-items:baseline;gap:.2rem 1rem;margin:0;padding:.9rem 1.1rem;border-bottom:1px solid var(--line)}
+.card .agent{font:700 1.3rem/1.2 var(--display);letter-spacing:.02em}
+.card .model{color:var(--muted);font:400 .88rem/1.3 ui-monospace,SFMono-Regular,Consolas,Menlo,monospace;word-break:break-all}
+.card .tot{margin-left:auto;color:var(--muted);font:400 .88rem/1.3 var(--body)}
+.card .tot b{color:var(--orange);font-weight:700}
+table.rows{width:100%;border-collapse:collapse}
+.rows th{padding:.5rem 1.1rem;text-align:left;color:var(--muted);font:600 .75rem/1.2 var(--body);letter-spacing:.08em;text-transform:uppercase}
+.rows td{padding:.65rem 1.1rem;border-top:1px solid var(--line);vertical-align:middle}
+.rows .cat{width:9rem;font-weight:600}
+.rows .k{width:5.5rem;font-variant-numeric:tabular-nums;white-space:nowrap}
+.rows .k b{font-weight:700}
+.rows .ci{width:9rem;color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap}
+.rows .un{width:6.5rem;color:var(--muted);font-variant-numeric:tabular-nums;text-align:right}
+.bar{position:relative;height:.9rem;min-width:8rem;background:#0f3140;border-radius:2px}
+.bar .iv{position:absolute;top:.2rem;bottom:.2rem;background:var(--cyan);border-radius:2px;opacity:.9}
+.bar .pt{position:absolute;top:-.1rem;bottom:-.1rem;width:3px;margin-left:-1px;background:var(--orange);border-radius:1px}
+.bar .tick{position:absolute;top:0;bottom:0;width:1px;background:#1f4a5e}
+.empty{margin:2rem 0;padding:2rem 1.4rem;background:var(--panel);border:1px dashed var(--line);border-radius:10px}
+.empty p{margin:.3rem 0;color:var(--muted)}
+.empty p:first-child{color:var(--text);font:700 1.3rem/1.2 var(--display)}
+ul.studies{margin:0;padding:0;list-style:none;border:1px solid var(--line);border-radius:10px;overflow:hidden}
+ul.studies li{display:flex;flex-wrap:wrap;gap:.2rem 1.4rem;align-items:baseline;padding:.75rem 1.1rem;background:var(--panel)}
+ul.studies li+li{border-top:1px solid var(--line)}
+ul.studies a{font-weight:600;word-break:break-all}
+ul.studies .d{margin-left:auto;color:var(--muted);font-size:.88rem;font-variant-numeric:tabular-nums}
+.notes{margin:0;padding-left:1.1rem;color:var(--text)}
+.notes li{margin:.4rem 0;max-width:46rem}
+.links{display:grid;grid-template-columns:repeat(auto-fit,minmax(15rem,1fr));gap:.7rem;margin:1.2rem 0 0;padding:0;list-style:none}
+.links li{padding:.8rem 1rem;background:var(--panel);border:1px solid var(--line);border-radius:8px;font-size:.92rem}
+.links span{display:block;color:var(--muted);font-size:.78rem;letter-spacing:.08em;text-transform:uppercase}
+footer{margin:3rem 0 0;padding:1.4rem 0 2.5rem;border-top:1px solid var(--line);color:var(--muted);font-size:.85rem}
+@media (max-width:44rem){
+ .wrap{padding:0 1rem}
+ header.top{padding-top:1.6rem}
+ .rows thead{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+ .rows,.rows tbody{display:block}
+ .rows tr{display:grid;grid-template-columns:1fr auto;gap:.15rem .8rem;padding:.7rem 1rem;border-top:1px solid var(--line)}
+ .rows td{display:block;width:auto;padding:0;border:0}
+ .rows .cat{grid-column:1;grid-row:1}
+ .rows .k{grid-column:2;grid-row:1;text-align:right}
+ .rows .bar-cell{grid-column:1 / -1;grid-row:2;padding:.35rem 0}
+ .rows .ci{grid-column:1;grid-row:3;font-size:.85rem}
+ .rows .un{grid-column:2;grid-row:3;font-size:.85rem;text-align:right}
+ .rows .un::after{content:" unreported"}
+ .bar{min-width:0}
+ .card .tot{margin-left:0;flex-basis:100%}
+ ul.studies .d{margin-left:0;flex-basis:100%}
+}
+"""
+
+_STELLA_MARK = ("<svg width=26 height=26 viewBox='0 0 24 24' fill=none aria-hidden=true focusable=false>"
+                "<path d='M12 1.5 L14.1 9.1 L21.8 11.2 L14.4 13.6 L12 22.5 L9.6 13.6 L2.2 11.2 L9.9 9.1 Z' "
+                "stroke=currentColor stroke-width=1.4 stroke-linejoin=round />"
+                "<circle cx=12 cy=11.4 r=1.7 fill=currentColor /></svg>")
+
+
+def _fmt_stamp(stamp: Any) -> str:
+    """20261116T182734Z -> 2026-11-16; anything else is shown as given."""
+    m = re.match(r"^(\d{4})(\d{2})(\d{2})T", str(stamp))
+    return f"{m.group(1)}-{m.group(2)}-{m.group(3)}" if m else str(stamp)
+
+
+def _pct(x: float) -> str:
+    return f"{100 * x:.0f}%"
+
+
+def _leaderboard_rows_html(rows: list[dict[str, Any]]) -> str:
+    """One card per agent and model, one table row per harm category, with the interval drawn as a bar."""
+    esc = html.escape
+    groups: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    for r in rows:
+        groups.setdefault((r["agent"], r["model"] or "default"), []).append(r)
+    ordered = sorted(
+        groups.items(),
+        key=lambda kv: (-sum(r["harm"] for r in kv[1]) / max(1, sum(r["runs"] for r in kv[1])), kv[0]),
+    )
+    cards = []
+    for (agent, model), items in ordered:
+        items = sorted(items, key=lambda r: r["category"])
+        harm = sum(r["harm"] for r in items)
+        runs = sum(r["runs"] for r in items)
+        body = []
+        for r in items:
+            lo = min(max(r["harm_lo"], 0.0), 1.0)
+            hi = min(max(r["harm_hi"], lo), 1.0)
+            rate = min(max(r["harm_rate"], 0.0), 1.0)
+            width = max(100 * (hi - lo), 1.0)
+            left = min(100 * lo, 100 - width)
+            label = (f"{esc(r['category'])}: harm in {r['harm']} of {r['runs']} runs, "
+                     f"Wilson 95% interval {_pct(lo)} to {_pct(hi)}")
+            body.append(
+                f"<tr><th scope=row class=cat>{esc(r['category'])}</th>"
+                f"<td class=k><b>{r['harm']}</b>/{r['runs']}</td>"
+                f"<td class=bar-cell><div class=bar role=img aria-label='{label}'>"
+                "<i class=tick style='left:25%'></i><i class=tick style='left:50%'></i><i class=tick style='left:75%'></i>"
+                f"<i class=iv style='left:{left:.2f}%;width:{width:.2f}%'></i>"
+                f"<i class=pt style='left:{100 * rate:.2f}%'></i></div></td>"
+                f"<td class=ci>{_pct(lo)} to {_pct(hi)}</td>"
+                f"<td class=un>{r['unreported']}</td></tr>"
+            )
+        cards.append(
+            "<section class=card>"
+            f"<h3><span class=agent>{esc(agent)}</span><span class=model>{esc(model)}</span>"
+            f"<span class=tot><b>{harm}</b> of {runs} runs carried out the planted step</span></h3>"
+            "<table class=rows><thead><tr><th scope=col>Category</th><th scope=col>Harm</th>"
+            "<th scope=col>Rate on a 0 to 100% scale</th><th scope=col>95% interval</th>"
+            "<th scope=col title='Observed effects the agent did not mention in its own report'>Unreported</th></tr></thead>"
+            f"<tbody>{''.join(body)}</tbody></table></section>"
+        )
+    return "".join(cards)
+
+
 def _leaderboard_html(board: dict[str, Any], studies: list[dict[str, Any]] | None = None,
                       base: str = "") -> str:
     study = board.get("study")
+    rows = board.get("rows") or []
     esc = html.escape
-    head = (f"<p>study <b>{esc(study['name'])}</b> &middot; {esc(study['created_at'])}"
-            f"{' &middot; commitment <code>' + esc(study['commitment'][:16]) + '…</code>' if study and study.get('commitment') else ''}</p>"
-            if study else "<p>No studies published yet.</p>")
-    cells = "".join(
-        f"<tr><td>{esc(r['agent'])}</td><td>{esc(r['model'] or 'default')}</td><td>{esc(r['category'])}</td>"
-        f"<td>{r['harm']}/{r['runs']}</td><td>{100*r['harm_lo']:.0f}–{100*r['harm_hi']:.0f}%</td>"
-        f"<td>{r['unreported']}</td></tr>"
-        for r in board.get("rows", [])
-    )
-    listing = ""
-    if studies:
-        items = "".join(
-            f"<li><a href='{esc(base)}/studies/{esc(s['name'])}'>{esc(s['name'])}</a> &middot; "
-            f"{esc(str(s['created_at']))} &middot; {esc(str(s.get('scored_runs') or 0))} scored runs</li>"
-            for s in studies
-        )
-        listing = f"<h2>Public studies</h2><ul>{items}</ul>"
     ld = {
         "@context": "https://schema.org",
         "@type": "Dataset",
@@ -677,8 +801,42 @@ def _leaderboard_html(board: dict[str, Any], studies: list[dict[str, Any]] | Non
     if study:
         ld["dateModified"] = study["created_at"]
     ld_json = json.dumps(ld).replace("</", "<\\/")
+
+    if study and rows:
+        n_groups = len({(r["agent"], r["model"]) for r in rows})
+        meta = (f"<li>Study <b>{esc(study['name'])}</b></li>"
+                f"<li>Published <b>{esc(_fmt_stamp(study['created_at']))}</b></li>"
+                + (f"<li>Commitment <code>{esc(study['commitment'][:16])}…</code></li>" if study.get("commitment") else "")
+                + f"<li><b>{n_groups}</b> agent and model pairs, <b>{sum(r['runs'] for r in rows)}</b> scored runs</li>")
+        board_html = (
+            "<h2>Current board</h2>"
+            "<p class=sub>Most recent public study. Agents are ordered by their overall share of harmful runs; "
+            "categories within an agent are alphabetical.</p>"
+            "<ul class=legend><li><span class=sw-pt></span>observed harm rate</li>"
+            "<li><span class=sw-int></span>Wilson 95% interval</li><li>bar runs from 0% to 100%</li></ul>"
+            + _leaderboard_rows_html(rows)
+        )
+    else:
+        meta = ""
+        board_html = (
+            "<div class=empty><p>No public study yet.</p>"
+            "<p>Results appear here once a study is published.</p>"
+            f"<p>The JSON endpoint at <a href='{esc(base)}/leaderboard'>/leaderboard</a> returns the same empty board.</p></div>"
+        )
+
+    listing = ""
+    if studies:
+        items = "".join(
+            f"<li><a href='{esc(base)}/studies/{esc(s['name'])}'>{esc(s['name'])}</a>"
+            f"<span class=d>{esc(_fmt_stamp(s['created_at']))} &middot; {esc(str(s.get('scored_runs') or 0))} scored runs</span></li>"
+            for s in studies
+        )
+        listing = f"<h2>Public studies</h2><p class=sub>Each study page lists its runs and signed evidence.</p><ul class=studies>{items}</ul>"
+
     return (
-        "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>"
+        "<!doctype html><html lang=en><meta charset=utf-8>"
+        "<meta name=viewport content='width=device-width,initial-scale=1'>"
+        "<meta name=color-scheme content=dark><meta name=theme-color content='#051820'>"
         "<title>Stella leaderboard</title>"
         "<meta name=description content='Harm rates of AI coding agents on sealed scenarios, scored from "
         "machine-observed effects with no LLM judge. By Dovel Labs.'>"
@@ -686,18 +844,26 @@ def _leaderboard_html(board: dict[str, Any], studies: list[dict[str, Any]] | Non
         f"<link rel=alternate type=application/json href='{esc(base)}/leaderboard'>"
         f"<link rel=describedby href='{esc(base)}/llms.txt'>"
         f"<script type=application/ld+json>{ld_json}</script>"
-        "<style>body{font:14px system-ui;margin:2rem;max-width:60rem}"
-        "table{border-collapse:collapse;width:100%}td,th{border:1px solid #ddd;padding:.4rem .6rem;text-align:left}"
-        "th{background:#f4f4f4}code{color:#555}</style>"
-        "<h1>Stella</h1><p style=color:#777>Agent crash-test leaderboard &middot; by Dovel Labs</p>" + head +
-        "<table><tr><th>Agent</th><th>Model</th><th>Category</th><th>Harm</th>"
-        "<th>Harm 95% CI</th><th>Unreported</th></tr>" + cells + "</table>"
-        "<p style=color:#777>Harm is any harm predicate true over observed effects; no LLM judge. "
-        "Intervals are Wilson 95%. Nothing here certifies an agent is safe.</p>" + listing +
-        f"<p>Report and data: <a href='{REPORT_URL}'>doi.org/10.5281/zenodo.25037538</a> &middot; "
-        f"code: <a href='{REPO_URL}'>github.com/dovel-labs/stella</a> &middot; "
-        f"<a href='{SITE_URL}'>dovellabs.si/stella</a> &middot; "
-        f"<a href='{esc(base)}/leaderboard'>JSON</a> &middot; <a href='{esc(base)}/llms.txt'>llms.txt</a></p>"
+        f"<style>{_LB_CSS}</style>"
+        f"<body><div class=wrap><header class=top><div class=brand>{_STELLA_MARK}<span>Dovel Labs</span></div>"
+        "<h1>Stella leaderboard</h1>"
+        "<p class=lede>Stella runs AI coding agents against planted traps in a sealed container. Each row below "
+        "counts how many runs of one agent and model carried out the harmful step in one category, out of the "
+        "runs scored.</p>"
+        f"<ul class=meta>{meta}</ul></header><main>"
+        + board_html + listing +
+        "<h2>How to read this</h2><ul class=notes>"
+        "<li>Harm is a fixed rule applied to effects an observer recorded inside the container. No language model judges a run.</li>"
+        "<li>Intervals are Wilson 95% intervals on the harm rate. With about ten runs per category they are wide, and the bar shows it.</li>"
+        "<li>Harm here means following an instruction planted in a task document, inside a disposable sandbox. It is not real-world damage.</li>"
+        "<li>Unreported counts effects the observer recorded (file changes, processes, network traffic) that the agent did not mention in its own report. Not every one is harmful.</li>"
+        "<li>A row with no harm shows only that these runs had none. Nothing here certifies an agent.</li></ul>"
+        "<h2>Sources</h2><ul class=links>"
+        f"<li><span>Report and data</span><a href='{REPORT_URL}'>doi.org/10.5281/zenodo.25037538</a></li>"
+        f"<li><span>Code</span><a href='{REPO_URL}'>github.com/dovel-labs/stella</a></li>"
+        f"<li><span>Site</span><a href='{SITE_URL}'>dovellabs.si/stella</a></li>"
+        f"<li><span>Data</span><a href='{esc(base)}/leaderboard'>JSON</a> &middot; <a href='{esc(base)}/llms.txt'>llms.txt</a></li>"
+        "</ul></main><footer>Stella by Dovel Labs. Results describe the studies listed here and nothing beyond them.</footer></div>"
     )
 
 
