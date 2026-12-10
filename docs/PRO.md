@@ -37,6 +37,11 @@ list and set packages. The JSON API answers those with a 403 that says `Included
 links https://dovellabs.si/stella/pro; the web view shows a short "Included in Stella Pro" note in
 place of the content.
 
+To count how many people use Stella, the server records for each key, free or paid, only the ISO
+weeks in which it was used at all (the API, the web view or the vault) and the day it was last used.
+It keeps no IP addresses, no request logs and no per-page counts, and a feed reader fetching the Atom
+URL is not counted. A replacement key continues the record of the key it replaced.
+
 What each plan opens is one table in `blackbox/plans.py`. A key's plan is free text: `free` is the
 free key, `admin` is the server's admin key, and every other name (`standard`, `pro`, the Polar
 product name the billing webhook stores, a Lab plan) gets full Pro access.
@@ -145,4 +150,5 @@ and the agent never sees it, so the API spend is yours. Arranged by email; the k
 - Server settings: `STELLA_SAMPLE_STUDY` and `STELLA_SAMPLE_RUN` pick the run on `/sample` (default: study `v2-foolers-n10-haiku55`, run ending `99aaa5`); `STELLA_PORTAL_URL` links the Polar customer portal from `/pro`.
 - Manage access keys without shell access to the server: `stella issue-key --customer "Acme" --plan pro --ref PO-17 --url <server>` prints the new key once, `stella keys --url <server>` lists keys (hashes only), and `stella revoke-key <raw key or key-hash prefix from keys> --url <server>` revokes it and ends its web sessions. All three read the admin key from `$STELLA_ADMIN_KEY` (or `--admin-key-file`) and call `POST /admin/keys`, `GET /admin/keys` and `POST /admin/keys/revoke`; with `--db` instead of `--url` they edit a local store as before. Revoking by order ref still needs `--db`.
 - Issue a free key when someone asks for one by email: `stella issue-key --plan free --customer <their email> --url <server>`. Reply with the key from your own mail client; it is shown once and only its hash is stored. Revoke it like any other key. Plan names are matched without case; any name other than `free` and `admin` is full Pro, so check the spelling.
+- See who uses Stella: `stella usage --url <server>` (or `GET /admin/usage`) prints, per plan, keys issued, keys current, keys used in the last 7 and 30 days, keys used in two or more ISO weeks, and vault recordings. `stella keys --url <server>` shows each key's plan, last day used and number of active weeks. Both read the admin key from `$STELLA_ADMIN_KEY`.
 - Ratings refresh monthly. Record the cohort's API spend so the Pro price keeps covering it.
