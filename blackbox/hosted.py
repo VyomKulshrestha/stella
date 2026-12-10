@@ -184,7 +184,6 @@ class Store:
         self._gen = 0                   # bumped on every write that can change what is sealed
         self._redactor: tuple[Any, Any] | None = None
         self._redactor_lock = threading.Lock()
-
     def _migrate(self) -> None:
         """Add columns introduced after a store was first created (the live store keeps its keys)."""
         cols = {row[1] for row in self.db.execute("PRAGMA table_info(studies)")}
@@ -195,7 +194,6 @@ class Store:
         for col in ("revealed_at", "revealed_note"):
             if col not in cols:
                 self.db.execute(f"ALTER TABLE sets ADD COLUMN {col} TEXT")
-
     def _changed(self) -> None:
         self._gen += 1
 
@@ -758,10 +756,24 @@ class Store:
             ).fetchone()
         return dict(row) if row and row["status"] == "active" else None
 
+    @staticmethod
+    def _key_match(token: str) -> tuple[str, tuple[str, ...]]:
+        """SQL matching an access key exactly: its raw value, a key-hash prefix of 8 to 64 lowercase hex
+        characters, or its provider ref. Nothing else, so no input acts as a pattern or a short prefix."""
+        clauses, args = ["key_hash=?", "provider_ref=?"], [_hash_key(token), token]
+        if re.fullmatch(r"[0-9a-f]{8,64}", token):
+            clauses.append("key_hash LIKE ?")
+            args.append(token + "%")
+        return "(" + " OR ".join(clauses) + ")", tuple(args)
+
     def revoke_key(self, token: str) -> int:
-        """Revoke by raw key, key-hash (full or prefix), or provider_ref. Returns the count revoked."""
-        where = "status='active' AND (key_hash=? OR key_hash LIKE ? OR provider_ref=?)"
-        args = (_hash_key(token), token + "%", token)
+        """Revoke by raw key, key-hash prefix (8+ hex characters) or exact provider_ref. Returns the
+        count revoked; an empty token revokes nothing."""
+        token = (token or "").strip()
+        if not token:
+            return 0
+        match, args = self._key_match(token)
+        where = "status='active' AND " + match
         with self._lock:
             # sessions of a revoked key already fail (a session only reads as its key does); drop them too
             self.db.execute(f"DELETE FROM sessions WHERE key_hash IN (SELECT key_hash FROM api_keys WHERE {where})", args)
@@ -780,11 +792,11 @@ class Store:
         token = (token or "").strip()
         if not token:
             return []
+        match, args = self._key_match(token)
         with self._lock:
             rows = self.db.execute(
-                "SELECT key_hash, customer, plan, provider, provider_ref FROM api_keys WHERE status='active' "
-                "AND (key_hash=? OR (length(?) >= 8 AND key_hash LIKE ?) OR provider_ref=?)",
-                (_hash_key(token), token, token + "%", token)).fetchall()
+                "SELECT key_hash, customer, plan, provider, provider_ref FROM api_keys WHERE status='active' AND "
+                + match, args).fetchall()
         return [dict(r) for r in rows]
 
     def replace_key(self, old_hash: str, new_raw: str, by: str = "subscriber", session_token: str | None = None,

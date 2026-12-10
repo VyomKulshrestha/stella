@@ -132,3 +132,31 @@ def test_cli_over_http(server, tmp_path, monkeypatch, capsys):
     db = tmp_path / "local.db"
     assert main(["issue-key", "--customer", "L", "--db", str(db)]) == 0
     assert main(["keys", "--db", str(db)]) == 0
+
+
+def test_local_revoke_needs_an_exact_key_a_long_hash_prefix_or_an_exact_ref(tmp_path, capsys):
+    db = tmp_path / "local.db"
+    store = Store(db)
+    keys = [store.issue_key(f"c{i}", provider_ref="PO-17" if i == 0 else None) for i in range(4)]
+    hashes = [r["key_hash"] for r in sorted(store.list_keys(), key=lambda r: r["customer"])]
+    store.close()
+
+    def active() -> int:
+        s = Store(db)
+        n = len(s.list_keys(include_revoked=False))
+        s.close()
+        return n
+
+    # empty, blank, short, wildcard and partial values revoke nothing and say what is accepted
+    for token in ("", "   ", "a", hashes[1][:7], "%", "%%%%%%%%", "_" * 8, keys[1][:12], "PO-1", "stella_sk_"):
+        assert main(["revoke-key", token, "--db", str(db)]) == 1, token
+        assert "raw key" in capsys.readouterr().err
+    assert active() == 4
+    # an exact raw key, an 8-character hash prefix and an exact order ref each revoke that key only
+    assert main(["revoke-key", keys[1], "--db", str(db)]) == 0 and active() == 3
+    assert main(["revoke-key", hashes[2][:8], "--db", str(db)]) == 0 and active() == 2
+    assert main(["revoke-key", "PO-17", "--db", str(db)]) == 0 and active() == 1
+    s = Store(db)
+    assert s.check_key(keys[3]) is not None and s.revoke_key("") == 0 and s.revoke_key("%") == 0
+    assert s.find_active_keys("%%%%%%%%") == [] and s.find_active_keys("_" * 8) == []
+    s.close()

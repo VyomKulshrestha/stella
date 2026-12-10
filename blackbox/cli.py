@@ -666,14 +666,28 @@ def cmd_revoke_key(args) -> int:
     else:
         from blackbox.hosted import Store
 
+        token = args.token.strip()
+        if not token:
+            print("error: pass the raw key, a key-hash prefix of at least 8 hex characters (from `keys`), or the "
+                  "exact order ref", file=sys.stderr)
+            return 1
         store = Store(args.db)
-        n = store.revoke_key(args.token)
-        store.close()
+        try:
+            matches = store.find_active_keys(token)
+            prefixes = {m["key_hash"] for m in matches if m["key_hash"].startswith(token)
+                        and m["provider_ref"] != token}
+            if len(prefixes) > 1:
+                print(f"error: {len(prefixes)} keys start with {token}; pass a longer key-hash prefix",
+                      file=sys.stderr)
+                return 1
+            n = store.revoke_key(token)
+        finally:
+            store.close()
     if n:
         print(f"revoked {n} key(s)")
         return 0
-    print("no active key matched (pass the raw key, a key-hash prefix from `keys`, or the order ref)",
-          file=sys.stderr)
+    print("no active key matched; nothing was revoked (pass the exact raw key, a key-hash prefix of at least 8 hex "
+          "characters from `keys`, or the exact order ref)", file=sys.stderr)
     return 1
 
 
@@ -1038,7 +1052,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_issue_key)
 
     p = sub.add_parser("revoke-key", help="revoke an access key by raw key, key-hash prefix, or order ref")
-    p.add_argument("token")
+    p.add_argument("token", help="the exact raw key, a key-hash prefix of 8+ hex characters (from `keys`), or "
+                                 "the exact order ref (--db only)")
     p.add_argument("--db", default="studies.db")
     p.add_argument("--url", help="server base URL instead of --db (admin key in $STELLA_ADMIN_KEY); takes the raw "
                                  "key or a key-hash prefix of 8+ characters")
