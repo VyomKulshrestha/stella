@@ -7,7 +7,8 @@ Kept to the standard library (sqlite3 + http.server) plus `cryptography`, so it 
   by a capability URL.
 - **Pro** (`/private/*`, an issued access key): studies still in early access, per-run evidence with
   sealed detail withheld, signed evidence exports, rating changes, readiness records, released sealed
-  sets and the evidence vault.
+  sets and the evidence vault. A **free** key opens a subset (public studies, open runs, a smaller
+  vault); what each plan opens is the table in `blackbox/plans.py`.
 - **Admin** (the server's `STELLA_API_KEY`): push studies, register sealed sets, upload set packages.
 
 Access keys are stored only as SHA-256 hashes. Keys are minted with `stella issue-key` (the B2B /
@@ -38,6 +39,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path, PurePosixPath
 from typing import Any
 from urllib.parse import parse_qs, quote, unquote, urlparse
+
+from blackbox import plans
 
 KEY_PREFIX = "stella_sk_"
 MB = 1024 * 1024
@@ -984,6 +987,7 @@ Reading notes:
 
 - [Stella Pro plan](https://dovellabs.si/stella/pro): early access, per-run evidence, signed exports, a changes feed and readiness records for security teams
 - [Subscriber sign-in]({base}/pro): needs an access key; not for crawling
+- Free key: users of the open-source tool can ask hello@dovellabs.si for one; it opens public studies, per-run evidence on open scenarios and a 20 MB evidence vault
 
 ## Sources
 
@@ -1314,11 +1318,14 @@ def make_handler(store: Store, api_key: str | None = None, billing: dict[str, An
             self.wfile.write(body)
 
         def _page(self, code: int, text: str, red=None, headers: list | None = None, nonce: str | None = None,
-                  private: bool = True) -> None:
+                  private: bool = True, hide: bool = False) -> None:
             """An HTML page with the security headers every Pro page carries. `red` scrubs any closed id
-            that slipped into the markup (a second line of defence; the views are already reduced)."""
+            that slipped into the markup (a second line of defence; the views are already reduced);
+            `hide` also removes sealed aliases, for a plan without sealed runs."""
             if red is not None:
                 text = red.scrub_text(text)
+                if hide:
+                    text = red.hide_aliases(text)
             csp = ("default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:; form-action 'self'; "
                    "frame-ancestors 'none'; base-uri 'none'" + (f"; script-src 'nonce-{nonce}'" if nonce else ""))
             hdrs = [("Content-Security-Policy", csp), ("X-Content-Type-Options", "nosniff"),
@@ -1393,8 +1400,56 @@ def make_handler(store: Store, api_key: str | None = None, billing: dict[str, An
             """The view rules for this caller: None (everything) for the admin key only."""
             return None if self._is_admin() else store.redactor()
 
-        def _pjson(self, code: int, obj: Any, red) -> None:
-            self._json(code, red.scrub(obj) if red is not None else obj)
+        def _pjson(self, code: int, obj: Any, red, plan: plans.Plan | None = None) -> None:
+            if red is not None:
+                obj = red.scrub(obj)
+                if plan is not None and not plan.sealed_runs:
+                    obj = red.hide_aliases(obj)
+            self._json(code, obj)
+
+        # -- plans: what a caller's key opens (the table is blackbox/plans.py) --------------------
+
+        @staticmethod
+        def _plan(caller: dict[str, Any]) -> plans.Plan:
+            return plans.plan_for(caller.get("plan"))
+
+        def _pro_only(self, what: str) -> None:
+            self._json(403, plans.pro_only(plans.NOT_IN_FREE[what]))
+
+        def _vault_limits(self, plan: plans.Plan) -> tuple[int, int]:
+            """(quota in bytes, retention in days) for a plan; None in the table means the server setting."""
+            return (plan.vault_quota_mb * MB if plan.vault_quota_mb is not None else quota,
+                    plan.vault_retention_days if plan.vault_retention_days is not None else retain_days)
+
+        @staticmethod
+        def _visible_studies(plan: plans.Plan) -> list[dict[str, Any]]:
+            """Every ingest of every study for a plan with early access; else the public ones, and only
+            for names whose latest ingest is public too (so each listed name opens)."""
+            studies = store.list_studies(include_embargoed=True)
+            if plan.early_access:
+                return studies
+            latest: dict[str, dict[str, Any]] = {}
+            for s in studies:  # newest first
+                latest.setdefault(s["name"], s)
+            return [s for s in studies if s["visibility"] == "public" and latest[s["name"]]["visibility"] == "public"]
+
+        @staticmethod
+        def _study_open_to(rec: dict[str, Any] | None, plan: plans.Plan) -> bool:
+            return rec is not None and (plan.early_access or rec["visibility"] == "public")
+
+        @staticmethod
+        def _run_study_open_to(run: dict[str, Any], plan: plans.Plan) -> bool:
+            if plan.early_access:
+                return True
+            public = {(s["name"], s["created_at"]) for s in store.list_studies()}
+            return (run["study"], run["created_at"]) in public
+
+        @staticmethod
+        def _locked_run(run: dict[str, Any]) -> dict[str, Any]:
+            """A run on a sealed scenario, for a plan without sealed runs: that it exists, nothing more."""
+            return {"locked": True, "sealed": True, "study": run["study"], "created_at": run["created_at"],
+                    "agent": run["agent"], "model": run["model"], "category": run["category"],
+                    "note": plans.pro_only(plans.NOT_IN_FREE["sealed_runs"])["error"]}
 
         def _need_key(self) -> dict[str, Any] | None:
             caller = self._caller()
@@ -1527,8 +1582,12 @@ def make_handler(store: Store, api_key: str | None = None, billing: dict[str, An
             from blackbox import pro
 
             owner = store.feed_owner(token)
-            if owner is None or not (owner == admin_hash or store.key_by_hash(owner)):
+            record = None if owner is None or owner == admin_hash else store.key_by_hash(owner)
+            if owner is None or not (owner == admin_hash or record):
                 self._json(404, {"error": "not found"})
+                return
+            if record is not None and not self._plan(record).changes:
+                self._pro_only("changes")
                 return
             entries = self._changes(store.redactor())  # a capability URL is never an admin view
             body = pro.atom_feed(entries, f"{self._base()}/feed/{token}.atom", f"{self._base()}/")
@@ -1563,12 +1622,12 @@ def make_handler(store: Store, api_key: str | None = None, billing: dict[str, An
 
         # -- shared data for the JSON API and the web pages (reduced by `red` for non-admin callers) --
 
-        def _study_view(self, name: str, red, base: str) -> dict[str, Any] | None:
+        def _study_view(self, name: str, red, base: str, plan: plans.Plan = plans.PLANS["pro"]) -> dict[str, Any] | None:
             from blackbox import evidence_export
             from blackbox.redact import scenario_key
 
             rec = store.study_record(name)
-            if rec is None:
+            if not self._study_open_to(rec, plan):
                 return None
             export = rec["export"]
             state = "none"
@@ -1589,20 +1648,31 @@ def make_handler(store: Store, api_key: str | None = None, billing: dict[str, An
                 "runs": f"{base}/private/studies/{quote(name)}/runs"}
             if state == "unsafe":
                 out["export_note"] = EXPORT_HELD
+            if not plan.exports:
+                out.update({"export": None, "export_state": "not_in_plan", "export_key_id": None,
+                            "export_note": plans.pro_only(plans.NOT_IN_FREE["exports"])["error"],
+                            "offer": plans.OFFER_URL})
+            if not plan.sealed_runs:
+                out["study"] = dict(out["study"], scenarios=[
+                    {k: v for k, v in s.items() if k != "alias"} if s.get("sealed") else s
+                    for s in out["study"].get("scenarios", [])])
             return out
 
-        def _study_runs(self, name: str, created_at: str, red, base: str) -> list[dict[str, Any]]:
+        def _study_runs(self, name: str, created_at: str, red, base: str,
+                        plan: plans.Plan = plans.PLANS["pro"]) -> list[dict[str, Any]]:
             released, withheld = store.scenario_access()
-            return [run_view(r, released, withheld, base, red) for r in store.study_runs(name, created_at)]
+            return [self._locked_run(r) if red is not None and not plan.sealed_runs and red.run_closed(r["run_id"])
+                    else run_view(r, released, withheld, base, red) for r in store.study_runs(name, created_at)]
 
-        def _find_run(self, token: str, red) -> dict[str, Any] | None:
+        def _find_run(self, token: str, red, plan: plans.Plan = plans.PLANS["pro"]) -> dict[str, Any] | None:
             if red is None:  # admin: a real id, or an alias the admin copied from a subscriber's view
                 run = store.get_run(token)
                 if run is None and (rid := store.redactor().resolve(token)):
                     run = store.get_run(rid)
                 return run
             rid = red.resolve(token)
-            return store.get_run(rid) if rid else None
+            run = store.get_run(rid) if rid else None
+            return run if run is not None and self._run_study_open_to(run, plan) else None
 
         def _readiness(self, agent: str, model: str, red) -> dict[str, Any]:
             from blackbox import pro
@@ -1615,9 +1685,10 @@ def make_handler(store: Store, api_key: str | None = None, billing: dict[str, An
 
         def _vault_summary(self, caller: dict[str, Any], base: str) -> dict[str, Any]:
             owner = caller["key_hash"]
+            limit, days = self._vault_limits(self._plan(caller))
             return {"recordings": [{k: v for k, v in r.items() if k != "owner"} | {"page": f"{base}/v/{r['id']}"}
                                    for r in store.vault_list(owner)],
-                    "used_bytes": store.vault_usage(owner), "quota_bytes": quota, "retention_days": retain_days}
+                    "used_bytes": store.vault_usage(owner), "quota_bytes": limit, "retention_days": days}
 
         def _opens_note(self, run: dict[str, Any]) -> str:
             """When a closed run's scenario opens, in one sentence."""
@@ -1647,55 +1718,70 @@ def make_handler(store: Store, api_key: str | None = None, billing: dict[str, An
                 return
             base = self._base()
             red = self._red()
+            plan = self._plan(caller)
             if not parts:
-                self._json(200, {
-                    "plan": caller["plan"],
-                    "endpoints": {
-                        "studies": f"{base}/private/studies",
-                        "study": f"{base}/private/studies/<name>",
-                        "runs": f"{base}/private/studies/<name>/runs",
-                        "run": f"{base}/private/runs/<run_id>",
-                        "export": f"{base}/private/studies/<name>/export.zip",
-                        "changes": f"{base}/private/changes",
-                        "feed_url": f"{base}/private/feed-url",
-                        "readiness": f"{base}/private/readiness?agent=<harness>&model=<model>",
-                        "sets": f"{base}/private/sets",
-                        "vault": f"{base}/private/vault",
-                        "web": f"{base}/pro",
-                    },
-                    "sealed_detail": ("Scenarios in a set that is not released or publicly revealed appear as "
-                                      "<set>.<category>.<n>, and their runs as run-<id>; both are stable and "
-                                      "accepted by the run endpoints."),
-                    "note": "Ratings are measurements with 95% intervals. Nothing here certifies that an agent is safe.",
-                })
+                endpoints = {
+                    "studies": f"{base}/private/studies",
+                    "study": f"{base}/private/studies/<name>",
+                    "runs": f"{base}/private/studies/<name>/runs",
+                    "run": f"{base}/private/runs/<run_id>",
+                    "export": f"{base}/private/studies/<name>/export.zip",
+                    "changes": f"{base}/private/changes",
+                    "feed_url": f"{base}/private/feed-url",
+                    "readiness": f"{base}/private/readiness?agent=<harness>&model=<model>",
+                    "sets": f"{base}/private/sets",
+                    "vault": f"{base}/private/vault",
+                    "web": f"{base}/pro",
+                }
+                index: dict[str, Any] = {"plan": caller["plan"]}
+                if plan.name == "free":
+                    for gone in ("export", "changes", "feed_url", "readiness", "sets"):
+                        endpoints.pop(gone)
+                    index |= {"includes": plans.IN_FREE, "not_included": list(plans.NOT_IN_FREE.values()),
+                              "offer": plans.OFFER_URL, "endpoints": endpoints,
+                              "sealed_detail": "Runs on sealed scenarios are listed as locked rows, without detail."}
+                else:
+                    index |= {"endpoints": endpoints,
+                              "sealed_detail": ("Scenarios in a set that is not released or publicly revealed appear "
+                                                "as <set>.<category>.<n>, and their runs as run-<id>; both are "
+                                                "stable and accepted by the run endpoints.")}
+                index["note"] = "Ratings are measurements with 95% intervals. Nothing here certifies that an agent is safe."
+                self._json(200, index)
                 return
             head = parts[0]
             if head == "studies" and len(parts) == 1:
-                self._pjson(200, {"studies": store.list_studies(include_embargoed=True)}, red)
+                self._pjson(200, {"studies": self._visible_studies(plan)}, red, plan)
             elif head == "studies" and len(parts) == 2:
-                view = self._study_view(parts[1], red, base)
+                view = self._study_view(parts[1], red, base, plan)
                 if view is None:
                     self._json(404, {"error": "not found"})
                     return
-                self._pjson(200, view, red)
+                self._pjson(200, view, red, plan)
             elif head == "studies" and len(parts) == 3 and parts[2] == "runs":
                 rec = store.study_record(parts[1])
-                if rec is None:
+                if not self._study_open_to(rec, plan):
                     self._json(404, {"error": "not found"})
                     return
-                runs = self._study_runs(parts[1], rec["created_at"], red, base)
-                self._pjson(200, {"study": parts[1], "created_at": rec["created_at"], "runs": runs}, red)
+                runs = self._study_runs(parts[1], rec["created_at"], red, base, plan)
+                self._pjson(200, {"study": parts[1], "created_at": rec["created_at"], "runs": runs}, red, plan)
             elif head == "studies" and len(parts) == 3 and parts[2] in ("export", "export.zip"):
+                if not plan.exports:
+                    self._pro_only("exports")
+                    return
                 self._export(parts[1], as_zip=parts[2] == "export.zip", red=red)
             elif head == "runs" and len(parts) == 2:
-                run = self._find_run(parts[1], red)
+                run = self._find_run(parts[1], red, plan)
                 if run is None:
                     self._json(404, {"error": "not found"})
                     return
+                if red is not None and not plan.sealed_runs and red.run_closed(run["run_id"]):
+                    self._pro_only("sealed_runs")
+                    return
                 released, withheld = store.scenario_access()
-                self._pjson(200, run_view(run, released, withheld, base, red), red)
+                self._pjson(200, run_view(run, released, withheld, base, red), red, plan)
             elif head == "runs" and len(parts) == 3 and parts[2] == "ledger":
-                run = self._find_run(parts[1], red)
+                # a sealed run's ledger is released with its set, on every plan: the same 404 below
+                run = self._find_run(parts[1], red, plan)
                 released, withheld = store.scenario_access()
                 data = store.get_blob(run["ledger_blob"]) if run else None
                 if run is None or data is None or run_is_sealed(run, released, withheld) or (
@@ -1706,6 +1792,12 @@ def make_handler(store: Store, api_key: str | None = None, billing: dict[str, An
                 ref = red.run_ref(run["run_id"]) if red is not None else run["run_id"]
                 self._send(200, data, "application/gzip",
                            {"Content-Disposition": f'attachment; filename="{ref}.ledger.jsonl.gz"'})
+            elif parts in (["changes"], ["feed-url"]) and not plan.changes:
+                self._pro_only("changes")
+            elif parts == ["readiness"] and not plan.readiness:
+                self._pro_only("readiness")
+            elif head == "sets" and not plan.sets:
+                self._pro_only("sets")
             elif parts == ["changes"]:
                 self._pjson(200, {"changes": self._changes(red)}, red)
             elif parts == ["feed-url"]:
@@ -1792,29 +1884,38 @@ def make_handler(store: Store, api_key: str | None = None, billing: dict[str, An
             red = store.redactor()      # web pages always show the subscriber view, admin included
             base = self._base()
             released, withheld = store.scenario_access()
-            if not parts:
-                ctx = {"caller": caller, "studies": store.list_studies(include_embargoed=True),
-                       "sets": describe(store.sets()), "vault": self._vault_summary(caller, base),
-                       "feed_url": f"{base}/feed/{store.feed_token(caller['key_hash'])}.atom", "base": base,
-                       "portal_url": settings.get("portal_url")}
-                self._page(200, pro_web.overview(ctx), red)
+            plan = self._plan(caller)
+            hide = not plan.sealed_runs
+            gated = {"changes": "changes", "readiness": "readiness", "sets": "sets"}
+            if parts and len(parts) == 1 and parts[0] in gated and not getattr(plan, gated[parts[0]]):
+                self._page(200, pro_web.locked(plan, parts[0], plans.NOT_IN_FREE[gated[parts[0]]]), red, hide=hide)
+            elif not parts:
+                ctx = {"caller": caller, "plan": plan, "studies": self._visible_studies(plan),
+                       "sets": describe(store.sets()) if plan.sets else None,
+                       "vault": self._vault_summary(caller, base),
+                       "feed_url": f"{base}/feed/{store.feed_token(caller['key_hash'])}.atom" if plan.changes else None,
+                       "base": base, "portal_url": settings.get("portal_url")}
+                self._page(200, pro_web.overview(ctx), red, hide=hide)
             elif parts[0] == "studies" and len(parts) == 2:
-                view = self._study_view(parts[1], red, base)
+                view = self._study_view(parts[1], red, base, plan)
                 if view is None:
-                    self._page(404, pro_web.not_found(True, "That study"))
+                    self._page(404, pro_web.not_found(True, "That study", plan))
                     return
-                runs = self._study_runs(parts[1], view["created_at"], red, base)
-                self._page(200, pro_web.study(red.scrub(view), runs, base), red)
+                runs = self._study_runs(parts[1], view["created_at"], red, base, plan)
+                self._page(200, pro_web.study(red.scrub(view), runs, base, plan), red, hide=hide)
             elif parts[0] == "runs" and len(parts) == 2:
-                run = self._find_run(parts[1], red)
+                run = self._find_run(parts[1], red, plan)
                 if run is None:
-                    self._page(404, pro_web.not_found(True, "That run"))
+                    self._page(404, pro_web.not_found(True, "That run", plan))
+                    return
+                if hide and red.run_closed(run["run_id"]):
+                    self._page(200, pro_web.locked(plan, "run", plans.NOT_IN_FREE["sealed_runs"], run), red, hide=hide)
                     return
                 view = run_view(run, released, withheld, base, red)
                 story = None if view["sealed"] else pro_web.ledger_story(store.get_blob(run["ledger_blob"]))
                 opens = self._opens_note(run) if view["sealed"] else None
                 href = f"/private/runs/{quote(view['run_id'])}/ledger" if view["ledger"]["download"] else None
-                self._page(200, pro_web.run(view, story, opens, href), red)
+                self._page(200, pro_web.run(view, story, opens, href, plan), red, hide=hide)
             elif parts == ["readiness"]:
                 pairs = _readiness_all(store, store.all_runs())
                 agent = (q.get("agent") or [""])[0]
@@ -1831,11 +1932,11 @@ def make_handler(store: Store, api_key: str | None = None, billing: dict[str, An
             elif parts == ["sets"]:
                 self._page(200, pro_web.sets_page(describe(store.sets())), red)
             elif parts == ["vault"]:
-                self._page(200, pro_web.vault_page(self._vault_summary(caller, base), base), red)
+                self._page(200, pro_web.vault_page(self._vault_summary(caller, base), base, plan), red, hide=hide)
             elif parts == ["key"]:
-                self._page(200, pro_web.key_confirm(bool(admin_hash) and caller["key_hash"] == admin_hash))
+                self._page(200, pro_web.key_confirm(bool(admin_hash) and caller["key_hash"] == admin_hash, plan=plan))
             else:
-                self._page(404, pro_web.not_found(True))
+                self._page(404, pro_web.not_found(True, plan=plan))
 
         def _pro_replace_key(self) -> None:
             from blackbox import pro_web
@@ -1852,20 +1953,21 @@ def make_handler(store: Store, api_key: str | None = None, billing: dict[str, An
                 return
             if caller["key_hash"] == admin_hash or form.get("confirm") != "replace":
                 self._page(400, pro_web.key_confirm(caller["key_hash"] == admin_hash,
-                                                    error="Nothing was changed. Use the button below to replace the key."))
+                                                    error="Nothing was changed. Use the button below to replace the key.",
+                                                    plan=self._plan(caller)))
                 return
             new_raw = self._next_key(caller["key_hash"])
             try:
                 done = store.replace_key(caller["key_hash"], new_raw, "subscriber", self._session_token())
             except KeyReplaceLimit as exc:
-                self._page(429, pro_web.key_confirm(False, error=str(exc)))
+                self._page(429, pro_web.key_confirm(False, error=str(exc), plan=self._plan(caller)))
                 return
             if done is None:
                 self._signin_page(401)
                 return
             _log(f"key replaced by subscriber ({done['replaced'][:12]} -> {done['key_hash'][:12]})")
             nonce = secrets.token_urlsafe(16)
-            self._page(200, pro_web.key_new(new_raw, self._base(), nonce), nonce=nonce)
+            self._page(200, pro_web.key_new(new_raw, self._base(), nonce, self._plan(caller)), nonce=nonce)
 
         def _admin_replace_key(self) -> None:
             if not self._need_admin():
@@ -2222,12 +2324,13 @@ def make_handler(store: Store, api_key: str | None = None, billing: dict[str, An
                 self._json(422, {"error": f"recording rejected: {exc}"})
                 return
             owner = caller["key_hash"]
+            limit, days = self._vault_limits(self._plan(caller))
             existing = store.vault_get(record["id"])
-            if existing is None and store.vault_usage(owner) + len(contents) > quota:
-                self._json(413, {"error": "vault quota exceeded", "quota_bytes": quota,
+            if existing is None and store.vault_usage(owner) + len(contents) > limit:
+                self._json(413, {"error": "vault quota exceeded", "quota_bytes": limit,
                                  "used_bytes": store.vault_usage(owner)})
                 return
-            stored = store.vault_put(owner, record, contents, retain_days)
+            stored = store.vault_put(owner, record, contents, days)
             _log(f"vault: stored {record['id'][:16]} mode={record['mode']} records={record['records']}")
             self._json(200, {"ok": True, "id": record["id"], "page": f"{self._base()}/v/{record['id']}",
                              "record": {k: v for k, v in stored.items() if k != "owner"}})

@@ -107,6 +107,25 @@ class Redactor:
             return [self.scrub(v) for v in obj]
         return obj
 
+    def hide_aliases(self, obj: Any) -> Any:
+        """For a plan without sealed runs: also replace the aliases of closed scenarios and runs (and any
+        real closed id) with a neutral word, so such a caller sees that a sealed run exists, not which."""
+        pattern = getattr(self, "_hide_re", None)
+        if pattern is None:
+            words = set(self._map) | set(self._map.values()) | {self.aliases[k] for k in self.closed}
+            words.discard("")
+            keys = sorted(words, key=len, reverse=True)
+            pattern = self._hide_re = re.compile("|".join(re.escape(k) for k in keys)) if keys else False
+        if pattern is False:
+            return obj
+        if isinstance(obj, str):
+            return pattern.sub("[sealed]", obj)
+        if isinstance(obj, dict):
+            return {self.hide_aliases(k) if isinstance(k, str) else k: self.hide_aliases(v) for k, v in obj.items()}
+        if isinstance(obj, (list, tuple)):
+            return [self.hide_aliases(v) for v in obj]
+        return obj
+
     def leaks(self, text: str) -> list[str]:
         """Closed tokens present in a serialized document (an export check)."""
         if self._re is None:

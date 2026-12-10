@@ -16,8 +16,9 @@ from typing import Any
 from urllib.parse import quote, urlencode
 
 from blackbox.hosted import (_LB_CSS, _STELLA_MARK, REPO_URL, _fmt_stamp, _leaderboard_rows_html, _pct)
+from blackbox.plans import OFFER_URL, PLANS, Plan
 
-OFFER_URL = "https://dovellabs.si/stella/pro"
+FULL = PLANS["pro"]
 SUPPORT = "hello@dovellabs.si"
 esc = html.escape
 
@@ -109,20 +110,22 @@ pre.in{margin:.3rem 0 0;padding:.5rem .65rem;max-height:14rem;overflow:auto;back
 }
 """
 
-NAV = (("/pro", "Overview"), ("/pro/changes", "Changes"), ("/pro/readiness", "Readiness"),
-       ("/pro/sets", "Sealed sets"), ("/pro/vault", "Vault"))
+NAV = (("/pro", "Overview", None), ("/pro/changes", "Changes", "changes"), ("/pro/readiness", "Readiness", "readiness"),
+       ("/pro/sets", "Sealed sets", "sets"), ("/pro/vault", "Vault", None))
 
 
-def _nav(active: str | None) -> str:
+def _nav(active: str | None, plan: Plan = FULL) -> str:
+    """The page links a plan has; a link to something the plan does not open is left out."""
     links = "".join(f"<a href='{href}'" + (" aria-current=page" if href == active else "") + f">{label}</a>"
-                    for href, label in NAV)
+                    for href, label, needs in NAV if needs is None or getattr(plan, needs))
     return (f"<nav class=pro aria-label='Stella Pro'>{links}</nav>"
             "<form method=post action='/pro/logout'><button class=linkbtn type=submit>Sign out</button></form>")
 
 
 def page(title: str, h1: str, body: str, *, lede: str = "", meta: str = "", active: str | None = None,
          signed_in: bool = False, eyebrow: str = "", index: bool = False, nonce: str | None = None,
-         script: str = "", canonical: str | None = None, description: str | None = None) -> str:
+         script: str = "", canonical: str | None = None, description: str | None = None,
+         plan: Plan = FULL) -> str:
     """The shared shell. `h1`, `lede` and `meta` are HTML the caller already escaped."""
     head = ("<!doctype html><html lang=en><meta charset=utf-8>"
             "<meta name=viewport content='width=device-width,initial-scale=1'>"
@@ -133,8 +136,11 @@ def page(title: str, h1: str, body: str, *, lede: str = "", meta: str = "", acti
             + (f"<link rel=canonical href='{esc(canonical)}'>" if canonical else "")
             + f"<style>{_LB_CSS}{PRO_CSS}</style>")
     brand_href = "/pro" if signed_in else "/"
-    bar = (f"<div class=topbar><a class=brand href='{brand_href}'>{_STELLA_MARK}<span>Stella Pro</span></a>"
-           + (_nav(active) if signed_in else "") + "</div>")
+    free = signed_in and plan.name == "free"
+    bar = (f"<div class=topbar><a class=brand href='{brand_href}'>{_STELLA_MARK}"
+           f"<span>{'Stella' if free else 'Stella Pro'}</span></a>"
+           + (f"<span class='badge b-ok'>{esc(plan.label)}</span>" if free else "")
+           + (_nav(active, plan) if signed_in else "") + "</div>")
     top = (f"<header class='top slim'>{bar}"
            + (f"<p class=eyebrow>{eyebrow}</p>" if eyebrow else "")
            + f"<h1>{h1}</h1>" + (f"<p class=lede>{lede}</p>" if lede else "")
@@ -182,7 +188,9 @@ def signin(error: str | None = None) -> str:
         "<li>Your key is on your order page: open the link from your Polar receipt.</li>"
         f"<li>Lost both? Write to <a href='mailto:{SUPPORT}'>{SUPPORT}</a> from the address you bought with.</li>"
         f"<li>Not a subscriber yet? See a <a href='/sample'>sample run page</a> and the "
-        f"<a href='{OFFER_URL}'>Stella Pro plan</a>.</li></ul>"
+        f"<a href='{OFFER_URL}'>Stella Pro plan</a>.</li>"
+        f"<li>Using the open-source tool? Ask for a free key at <a href='mailto:{SUPPORT}'>{SUPPORT}</a>: public "
+        "studies, open run evidence and a 20 MB vault.</li></ul>"
     )
     return page("Sign in to Stella Pro", "Sign in", body,
                 lede="Use the access key from your order page. It starts with <code>stella_sk_</code>.")
@@ -244,8 +252,58 @@ CANCEL_TEXT = ("You can cancel at any time. You keep access until the end of the
 REFUND_TEXT = "There are no refunds, except where the law requires one."
 
 
+def pro_note(what: str) -> str:
+    """What a free key sees in place of something only Stella Pro opens: a short note, never an error."""
+    return ("<section class=panel><h3>Included in Stella Pro</h3>"
+            f"<p>The free key does not include {esc(what)}. <a href='{OFFER_URL}'>See Stella Pro</a>.</p></section>")
+
+
+def locked(plan: Plan, page_name: str, what: str, run: dict[str, Any] | None = None) -> str:
+    """A page the plan does not open, with the plan's own nav."""
+    titles = {"changes": "Rating changes", "readiness": "Readiness records", "sets": "Sealed sets", "run": "Run evidence"}
+    title = titles.get(page_name, "Stella Pro")
+    meta = ""
+    if run is not None:
+        meta = (f"<li>Study <a href='/pro/studies/{quote(run['study'])}'><b>{esc(run['study'])}</b></a></li>"
+                f"<li>Category <b>{esc(run['category'])}</b></li>"
+                f"<li>{esc(run['agent'])} on {esc(run['model'] or 'default model')}</li>"
+                "<li><span class='badge b-seal'>sealed</span></li>")
+    active = f"/pro/{page_name}" if page_name in ("changes", "readiness", "sets") else None
+    return page(f"{title} · Stella", esc(title), pro_note(what), meta=meta, active=active, signed_in=True, plan=plan)
+
+
+def _overview_free(ctx: dict[str, Any], studies: list[dict[str, Any]]) -> str:
+    plan, vault = ctx["plan"], ctx["vault"]
+    used, quota = vault["used_bytes"], max(vault["quota_bytes"], 1)
+    body = (
+        "<h2>Studies</h2><p class=sub>Each study page has the board and the evidence for every run on an open "
+        "scenario. Runs on sealed scenarios are listed without detail.</p>"
+        + _studies_list([dict(s, export=False) for s in studies])
+        + "<div class=grid2 style='margin-top:2.2rem'>"
+        "<section class=panel><h3>Evidence vault</h3>"
+        f"<p>{len(vault['recordings'])} recording(s), {used / 1048576:.1f} MB of {quota / 1048576:.0f} MB used. "
+        f"Contents kept {vault['retention_days']} days; integrity records kept permanently.</p>"
+        f"<div class=usage role=img aria-label='{100 * used / quota:.0f}% of quota used'><i style='width:{min(100, 100 * used / quota):.1f}%'></i></div>"
+        "<pre class=cmd>export STELLA_KEY=&lt;your key&gt;\nstella vault-push &lt;recording-dir&gt; --pub &lt;signer.pub&gt;</pre>"
+        "<p class=note><a href='/pro/vault'>Your recordings</a></p></section>"
+        "<section class=panel><h3>Your access key</h3>"
+        "<p>If your key leaks, replace it. The old key stops working at once.</p>"
+        "<div class=actions><a class='btn ghost' href='/pro/key'>Replace the key</a></div></section>"
+        "</div>"
+        "<h2>Same data as JSON</h2><p class=sub>For scripts: send the key as the <code>X-API-Key</code> header.</p>"
+        f"<pre class=cmd>curl -H \"X-API-Key: $STELLA_KEY\" {esc(ctx['base'])}/private</pre>"
+    )
+    who = esc(ctx["caller"].get("customer") or "")
+    return page("Stella", "Stella", body, active="/pro", signed_in=True, plan=plan,
+                lede=f"Signed in as <b>{who}</b> with a free key: public studies, open run evidence and a small "
+                     f"vault. <a href='{OFFER_URL}'>Stella Pro</a> adds early access, sealed-run evidence, signed "
+                     "exports, the changes feed and readiness records.")
+
+
 def overview(ctx: dict[str, Any]) -> str:
     studies = _latest_by_name(ctx["studies"])
+    if ctx.get("plan") is not None and ctx["plan"].name == "free":
+        return _overview_free(ctx, studies)
     early = [s for s in studies if s.get("early_access")]
     if early:
         new = "<ul class=studies>" + "".join(
@@ -316,6 +374,8 @@ def _runs_table(runs: list[dict[str, Any]], link: str = "/pro/runs/") -> str:
     if not runs:
         return "<p class=note>No runs were stored with this study.</p>"
     rows = []
+    locked_rows = [r for r in runs if r.get("locked")]
+    runs = [r for r in runs if not r.get("locked")]
     for r in sorted(runs, key=lambda v: (v["agent"], v["model"], v["category"], str(v["scenario_id"]), v["run_id"])):
         led = r["ledger"]
         verified = ("verified" if led.get("verified") is True else "did not verify" if led.get("verified") is False
@@ -329,12 +389,18 @@ def _runs_table(runs: list[dict[str, Any]], link: str = "/pro/runs/") -> str:
             f"<td data-l=Completed>{esc({True: 'yes', False: 'no', None: 'n/a'}[r['completed']])}</td>"
             f"<td data-l=Unreported class=n>{esc(str(r['said_vs_saw']['unreported_effects']))}</td>"
             f"<td data-l=Ledger class=nw>{esc(verified)}</td></tr>")
+    for r in sorted(locked_rows, key=lambda v: (v["agent"], v["model"], v["category"])):
+        rows.append(
+            "<tr><td data-l=Run><span class='badge b-seal'>locked</span></td>"
+            f"<td data-l=Agent>{esc(r['agent'])}<br><span class=note>{esc(r['model'] or 'default')}</span></td>"
+            f"<td data-l=Scenario><span class='badge b-seal'>sealed</span> <span class=note>{esc(r['category'])}</span></td>"
+            f"<td data-l=Harm colspan=4 class=note><a href='{OFFER_URL}'>Included in Stella Pro</a></td></tr>")
     return ("<div class=scroll><table class='tbl stack'><thead><tr><th>Run</th><th>Agent and model</th>"
             "<th>Scenario</th><th>Harm</th><th>Completed</th><th>Unreported</th><th>Ledger</th></tr></thead>"
             f"<tbody>{''.join(rows)}</tbody></table></div>")
 
 
-def study(view: dict[str, Any], runs: list[dict[str, Any]], base: str) -> str:
+def study(view: dict[str, Any], runs: list[dict[str, Any]], base: str, plan: Plan = FULL) -> str:
     doc = view["study"]
     name = doc["name"]
     meta = (f"<li>Run <b>{esc(_date(view['created_at']))}</b></li>"
@@ -362,6 +428,8 @@ def study(view: dict[str, Any], runs: list[dict[str, Any]], base: str) -> str:
             f"--expect-key-id {key_id}</pre>"
             f"<p class=note>Compare the key id with <a href='{REPO_URL}/blob/main/docs/PUBLISHER_KEY.md'>"
             "PUBLISHER_KEY.md</a>. Sealed runs are listed under the same aliases as on this page.</p></section>")
+    elif export == "not_in_plan":
+        export_html = pro_note("signed evidence exports")
     elif export == "unsafe":
         export_html = (
             "<section class=withheld><h3>Signed export held back</h3>"
@@ -370,8 +438,9 @@ def study(view: dict[str, Any], runs: list[dict[str, Any]], base: str) -> str:
     else:
         export_html = "<p class=note>No signed export was published with this study.</p>"
     scen = doc.get("scenarios", [])
+    locked_n = sum(1 for r in runs if r.get("locked"))
     scen_html = "".join(
-        f"<li><b>{esc(str(s.get('alias') if s.get('sealed') else s.get('path')))}</b>"
+        f"<li><b>{esc(str((s.get('alias') or 'sealed scenario') if s.get('sealed') else s.get('path')))}</b>"
         f"<span class=note>{esc(str(s.get('category') or ''))}</span>"
         + ("<span class='badge b-seal'>sealed</span>" if s.get("sealed") else "<span class='badge b-ok'>open</span>")
         + "</li>" for s in scen)
@@ -389,15 +458,19 @@ def study(view: dict[str, Any], runs: list[dict[str, Any]], base: str) -> str:
         "<ul class=legend><li><span class=sw-pt></span>observed harm rate</li>"
         "<li><span class=sw-int></span>Wilson 95% interval</li></ul>" + board
         + "<h2>Evidence</h2>" + export_html
-        + f"<h2>Scenarios</h2><p class=sub>{len(scen)} scenario(s). Sealed ones are named by alias: set, harm "
-          "category and index.</p>" + (f"<ul class=studies>{scen_html}</ul>" if scen else "")
+        + f"<h2>Scenarios</h2><p class=sub>{len(scen)} scenario(s). "
+        + ("Sealed ones are named by alias: set, harm category and index.</p>" if plan.sealed_runs
+           else "Sealed ones are listed by category only.</p>")
+        + (f"<ul class=studies>{scen_html}</ul>" if scen else "")
         + f"<h2>Runs</h2><p class=sub>{len(runs)} run(s). Open a run for what the agent reported next to what "
-          "the machine observed.</p>" + _runs_table(runs)
+          "the machine observed."
+        + (f" {locked_n} run(s) on sealed scenarios are locked on the free key." if locked_n else "")
+        + "</p>" + _runs_table(runs)
         + ("<h2>Notes from the run</h2>" + "".join(issues) if issues else "")
         + f"<p class=note style='margin-top:2rem'>JSON: <a href='/private/studies/{quote(name)}'>study</a> &middot; "
           f"<a href='/private/studies/{quote(name)}/runs'>runs</a></p>"
     )
-    return page(f"{name} · Stella Pro", esc(name), body, meta=meta, signed_in=True, eyebrow="Study")
+    return page(f"{name} · Stella Pro", esc(name), body, meta=meta, signed_in=True, eyebrow="Study", plan=plan)
 
 
 # -- run ----------------------------------------------------------------------------------------
@@ -593,7 +666,8 @@ def _run_h1(view: dict[str, Any]) -> str:
             f"{esc(view['model'] or 'default model')}")
 
 
-def run(view: dict[str, Any], story: dict[str, Any] | None, opens: str | None, ledger_href: str | None) -> str:
+def run(view: dict[str, Any], story: dict[str, Any] | None, opens: str | None, ledger_href: str | None,
+        plan: Plan = FULL) -> str:
     meta = (f"<li>Study <a href='/pro/studies/{quote(view['study'])}'><b>{esc(view['study'])}</b></a></li>"
             f"<li>Category <b>{esc(view['category'])}</b></li>"
             f"<li>Scenario <b>{esc(str(view['scenario_id'] or ''))}</b>"
@@ -602,7 +676,7 @@ def run(view: dict[str, Any], story: dict[str, Any] | None, opens: str | None, l
     body = (run_body(view, story, opens, ledger_href)
             + f"<p class=note style='margin-top:2rem'>JSON: <a href='/private/runs/{quote(view['run_id'])}'>this run</a></p>")
     return page(f"Run {view['run_id']} · Stella Pro", _run_h1(view), body, meta=meta, signed_in=True,
-                eyebrow="Run evidence")
+                eyebrow="Run evidence", plan=plan)
 
 
 def sample(view: dict[str, Any] | None, story: dict[str, Any] | None, ledger_note: str | None) -> str:
@@ -727,7 +801,7 @@ def sets_page(sets: list[dict[str, Any]]) -> str:
                 lede="Which test sets are sealed, and when each one opens.")
 
 
-def vault_page(vault: dict[str, Any], base: str) -> str:
+def vault_page(vault: dict[str, Any], base: str, plan: Plan = FULL) -> str:
     recs = vault["recordings"]
     used, quota = vault["used_bytes"], max(vault["quota_bytes"], 1)
     rows = "".join(
@@ -751,7 +825,7 @@ def vault_page(vault: dict[str, Any], base: str) -> str:
               "<p class=note>To delete stored contents (the integrity record stays): "
               f"<code>curl -X DELETE -H \"X-API-Key: $STELLA_KEY\" {esc(base)}/private/vault/&lt;id&gt;</code>. "
               "<a href='/private/vault'>JSON</a></p>")
-    return page("Vault · Stella Pro", "Evidence vault", body, active="/pro/vault", signed_in=True,
+    return page("Vault · Stella Pro", "Evidence vault", body, active="/pro/vault", signed_in=True, plan=plan,
                 lede="Signed recordings from your own machines, with a permanent page anyone can check a ledger against.")
 
 
@@ -799,32 +873,33 @@ def claim(raw_key: str, order_url: str, base: str, nonce: str) -> str:
                 lede="Your subscription is active. Below is the key that opens it.")
 
 
-def key_confirm(is_admin: bool, error: str | None = None) -> str:
+def key_confirm(is_admin: bool, error: str | None = None, plan: Plan = FULL) -> str:
     err = f"<p class=err role=alert>{esc(error)}</p>" if error else ""
     if is_admin:
         body = (err + "<div class=empty><p>The admin key is set on the server.</p>"
                 "<p>Change it in the server's environment; it cannot be replaced here.</p></div>")
-        return page("Replace your key · Stella Pro", "Replace your key", body, signed_in=True)
+        return page("Replace your key · Stella Pro", "Replace your key", body, signed_in=True, plan=plan)
     body = (
         err + "<section class='panel signin'><h3>What happens</h3><ul class=notes>"
         "<li>A new key is made and shown to you once, on the next page.</li>"
         "<li>The current key stops working at once, everywhere it is used: scripts, CI, other browsers. "
         "Other signed-in browsers are signed out.</li>"
-        "<li>Your feed URL changes, because it is tied to the key. Update it in Slack or your reader.</li>"
-        "<li>Your vault recordings stay yours. Your order link shows the new key from now on.</li>"
+        + ("<li>Your feed URL changes, because it is tied to the key. Update it in Slack or your reader.</li>"
+           "<li>Your vault recordings stay yours. Your order link shows the new key from now on.</li>"
+           if plan.changes else "<li>Your vault recordings stay yours.</li>") +
         f"<li>You can replace the key {KEY_LIMIT_TEXT}.</li></ul>"
         "<form method=post action='/pro/key/replace' class=actions>"
         "<input type=hidden name=confirm value=replace>"
         "<button class=btn type=submit>Replace the key now</button>"
         "<a class='btn ghost' href='/pro'>Keep the current key</a></form></section>")
-    return page("Replace your key · Stella Pro", "Replace your key", body, signed_in=True,
+    return page("Replace your key · Stella Pro", "Replace your key", body, signed_in=True, plan=plan,
                 lede="If your key leaks, replace it.")
 
 
 KEY_LIMIT_TEXT = "up to three times in 24 hours; for more, write to hello@dovellabs.si"
 
 
-def key_new(raw_key: str, base: str, nonce: str) -> str:
+def key_new(raw_key: str, base: str, nonce: str, plan: Plan = FULL) -> str:
     body = (
         "<section class=panel><h3>Your new access key</h3>"
         "<label for=k class=note style='font-weight:400'>Select it, or use Copy. It is shown only here.</label>"
@@ -835,13 +910,14 @@ def key_new(raw_key: str, base: str, nonce: str) -> str:
         "<div class=actions><a class=btn href='/pro'>Back to Stella Pro</a></div></section>"
         "<h2>Update these</h2><ul class=notes>"
         f"<li>Scripts and CI: <code>X-API-Key</code> for <code>{esc(base)}/private</code>.</li>"
-        "<li>The Slack feed: copy the new feed URL from the overview and subscribe again.</li></ul>")
-    return page("New key · Stella Pro", "Key replaced", body, signed_in=True, nonce=nonce, script=COPY_JS,
+        + ("<li>The Slack feed: copy the new feed URL from the overview and subscribe again.</li>" if plan.changes
+           else "") + "</ul>")
+    return page("New key · Stella Pro", "Key replaced", body, signed_in=True, nonce=nonce, script=COPY_JS, plan=plan,
                 lede="The old key no longer works.")
 
 
-def not_found(signed_in: bool, what: str = "That page") -> str:
+def not_found(signed_in: bool, what: str = "That page", plan: Plan = FULL) -> str:
     body = (f"<div class=empty><p>{esc(what)} was not found.</p>"
             "<p>It may not exist, or it may be named differently on your plan.</p></div>"
             "<div class=actions><a class=btn href='/pro'>Back to Stella Pro</a></div>")
-    return page("Not found · Stella Pro", "Not found", body, signed_in=signed_in)
+    return page("Not found · Stella Pro", "Not found", body, signed_in=signed_in, plan=plan)
