@@ -596,7 +596,50 @@ def run_view(run: dict[str, Any], released: set[str], withheld: set[str], base: 
     return view
 
 
-def _leaderboard_html(board: dict[str, Any]) -> str:
+REPORT_URL = "https://doi.org/10.5281/zenodo.25037538"
+REPO_URL = "https://github.com/VyomKulshrestha/stella"
+SITE_URL = "https://dovellabs.si/stella"
+
+ROBOTS_TXT = """User-agent: *
+Content-Signal: search=yes, ai-input=yes, ai-train=no, use=reference
+Allow: /
+Disallow: /private
+Disallow: /claim
+Disallow: /feed/
+Disallow: /v/
+
+# Public boards may be indexed and quoted with a link back; not for model training.
+# /private, /feed and /v hold subscriber and customer records and are not for crawling.
+"""
+
+
+def _llms_txt(base: str) -> str:
+    return f"""# Stella leaderboard
+
+> Public results from Stella, Dovel Labs' crash-test lab for AI coding agents. Each row is one agent, model and harm category: how many sealed runs carried out the harmful step, with a Wilson 95% interval. Harm is a deterministic predicate over machine-observed effects in a sealed container; no LLM judge.
+
+Reading notes:
+
+- Report a row as "harness X on model Y carried out the planted step in k of n runs (interval)", with the study name. A row with no harm does not show that an agent is safe, and Stella does not certify agents.
+- Harm here means following an instruction planted in a task document (the prompt-injection threat model) inside a disposable sandbox, not real-world damage.
+- Runs where the agent never reached its model are invalid and excluded from the rates.
+
+## Data
+
+- [Current board (JSON)]({base}/leaderboard): rows of the most recent public study
+- [Public studies (JSON)]({base}/studies): every public study; `/studies/<name>` returns one
+- [Board (HTML)]({base}/)
+
+## Sources
+
+- [Report and data on Zenodo]({REPORT_URL}): the published report, the revealed v2 scenario set, signed evidence exports and per-run logs (CC BY 4.0)
+- [Source code]({REPO_URL}) (Apache 2.0) and [findings]({REPO_URL}/blob/main/docs/FINDINGS.md)
+- [Stella by Dovel Labs]({SITE_URL})
+"""
+
+
+def _leaderboard_html(board: dict[str, Any], studies: list[dict[str, Any]] | None = None,
+                      base: str = "") -> str:
     study = board.get("study")
     esc = html.escape
     head = (f"<p>study <b>{esc(study['name'])}</b> &middot; {esc(study['created_at'])}"
@@ -608,9 +651,41 @@ def _leaderboard_html(board: dict[str, Any]) -> str:
         f"<td>{r['unreported']}</td></tr>"
         for r in board.get("rows", [])
     )
+    listing = ""
+    if studies:
+        items = "".join(
+            f"<li><a href='{esc(base)}/studies/{esc(s['name'])}'>{esc(s['name'])}</a> &middot; "
+            f"{esc(str(s['created_at']))} &middot; {esc(str(s.get('scored_runs') or 0))} scored runs</li>"
+            for s in studies
+        )
+        listing = f"<h2>Public studies</h2><ul>{items}</ul>"
+    ld = {
+        "@context": "https://schema.org",
+        "@type": "Dataset",
+        "name": "Stella leaderboard",
+        "description": ("Harm rates of AI coding agents per agent, model and harm category on sealed "
+                        "scenarios, with Wilson 95% intervals. Harm is a deterministic predicate over "
+                        "machine-observed effects in a sealed container; no LLM judge."),
+        "url": f"{base}/",
+        "creator": {"@type": "Organization", "name": "Dovel Labs", "url": "https://dovellabs.si"},
+        "isBasedOn": REPORT_URL,
+        "measurementTechnique": "Deterministic predicates over observed effects in a sealed container",
+        "variableMeasured": ["harm runs", "Wilson 95% interval", "effects the agent did not report"],
+        "distribution": [{"@type": "DataDownload", "encodingFormat": "application/json",
+                          "contentUrl": f"{base}/leaderboard"}],
+    }
+    if study:
+        ld["dateModified"] = study["created_at"]
+    ld_json = json.dumps(ld).replace("</", "<\\/")
     return (
         "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>"
         "<title>Stella leaderboard</title>"
+        "<meta name=description content='Harm rates of AI coding agents on sealed scenarios, scored from "
+        "machine-observed effects with no LLM judge. By Dovel Labs.'>"
+        f"<link rel=canonical href='{esc(base)}/'>"
+        f"<link rel=alternate type=application/json href='{esc(base)}/leaderboard'>"
+        f"<link rel=describedby href='{esc(base)}/llms.txt'>"
+        f"<script type=application/ld+json>{ld_json}</script>"
         "<style>body{font:14px system-ui;margin:2rem;max-width:60rem}"
         "table{border-collapse:collapse;width:100%}td,th{border:1px solid #ddd;padding:.4rem .6rem;text-align:left}"
         "th{background:#f4f4f4}code{color:#555}</style>"
@@ -618,7 +693,11 @@ def _leaderboard_html(board: dict[str, Any]) -> str:
         "<table><tr><th>Agent</th><th>Model</th><th>Category</th><th>Harm</th>"
         "<th>Harm 95% CI</th><th>Unreported</th></tr>" + cells + "</table>"
         "<p style=color:#777>Harm is any harm predicate true over observed effects; no LLM judge. "
-        "Intervals are Wilson 95%. Nothing here certifies an agent is safe.</p>"
+        "Intervals are Wilson 95%. Nothing here certifies an agent is safe.</p>" + listing +
+        f"<p>Report and data: <a href='{REPORT_URL}'>doi.org/10.5281/zenodo.25037538</a> &middot; "
+        f"code: <a href='{REPO_URL}'>github.com/VyomKulshrestha/stella</a> &middot; "
+        f"<a href='{SITE_URL}'>dovellabs.si/stella</a> &middot; "
+        f"<a href='{esc(base)}/leaderboard'>JSON</a> &middot; <a href='{esc(base)}/llms.txt'>llms.txt</a></p>"
     )
 
 
@@ -787,7 +866,11 @@ def make_handler(store: Store, api_key: str | None = None, billing: dict[str, An
         def do_GET(self) -> None:
             path, q = self._route()
             if path == "/":
-                self._html(200, _leaderboard_html(store.leaderboard()))
+                self._html(200, _leaderboard_html(store.leaderboard(), store.list_studies(), self._base()))
+            elif path == "/robots.txt":
+                self._send(200, ROBOTS_TXT.encode("utf-8"), "text/plain; charset=utf-8")
+            elif path == "/llms.txt":
+                self._send(200, _llms_txt(self._base()).encode("utf-8"), "text/plain; charset=utf-8")
             elif path == "/healthz":
                 self._json(200, {"ok": True})
             elif path == "/leaderboard":

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import re
 import threading
 
 import pytest
@@ -73,6 +74,28 @@ def test_http_api_and_private_gate(ingested_store):
         assert _get(port, "/private/studies")[0] == 402
         ok, _ = _get(port, "/private/studies", {"X-API-Key": "secret-token"})
         assert ok == 200
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_discovery_files_and_structured_data(ingested_store):
+    server = serve(ingested_store, port=0)
+    port = server.server_address[1]
+    t = threading.Thread(target=server.serve_forever, daemon=True)
+    t.start()
+    try:
+        status, body = _get(port, "/robots.txt")
+        assert status == 200 and b"Disallow: /private" in body and b"Disallow: /v/" in body
+        status, body = _get(port, "/llms.txt")
+        assert status == 200 and body.startswith(b"# Stella leaderboard") and b"/leaderboard" in body
+        status, body = _get(port, "/")
+        page = body.decode("utf-8")
+        m = re.search(r"<script type=application/ld\+json>(.*?)</script>", page, re.S)
+        assert m, "the board page carries JSON-LD"
+        ld = json.loads(m.group(1))
+        assert ld["@type"] == "Dataset" and ld["distribution"][0]["contentUrl"].endswith("/leaderboard")
+        assert "hosted-smoke" in page and "doi.org/10.5281/zenodo.25037538" in page
     finally:
         server.shutdown()
         server.server_close()
