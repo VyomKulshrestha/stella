@@ -139,6 +139,29 @@ def test_llms_txt_says_when_to_use_it(server):
         assert text in llms
 
 
+def test_og_image_route(server):
+    from blackbox.hosted import OG_IMAGE_FILE
+
+    status, body, headers = server.request("GET", "/og.png")
+    h = {k.lower(): v for k, v in headers}
+    assert status == 200 and body == OG_IMAGE_FILE.read_bytes() and body.startswith(b"\x89PNG\r\n\x1a\n")
+    assert h["content-type"] == "image/png" and int(h["content-length"]) == len(body)
+    assert "max-age=" in h["cache-control"] and int(h["cache-control"].split("max-age=")[1]) >= 86400 * 30
+    assert int.from_bytes(body[16:20], "big") == 1280 and int.from_bytes(body[20:24], "big") == 640
+
+
+@pytest.mark.parametrize("path", ["/", "/boards/mixed-study", "/sample"])
+def test_share_image_tags(server, path):
+    page = _get(server, path)[1]
+    for tag in ("<meta property='og:image' content='https://stella.test/og.png'>",
+                "<meta property='og:image:width' content='1280'>",
+                "<meta property='og:image:height' content='640'>",
+                "<meta property='og:image:alt' content=",
+                "<meta name='twitter:card' content='summary_large_image'>",
+                "<meta name='twitter:image' content='https://stella.test/og.png'>"):
+        assert tag in page, (path, tag)
+
+
 def test_private_routes_do_not_negotiate(server):
     for path in ("/pro", "/claim?ref=nope", "/v/nope", "/leaderboard", "/studies"):
         status, body, h = _get(server, path, MD)

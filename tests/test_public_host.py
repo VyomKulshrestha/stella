@@ -83,6 +83,10 @@ def test_links_ignore_the_request_host_when_base_url_is_set(tmp_path):
             assert status in (200, 404) and dict(headers)["Content-Type"].startswith("text/markdown"), path
             assert EVIL not in body.decode("utf-8", "replace") and "https://stella.test/" in body.decode(), path
             assert all(EVIL not in v for _, v in headers), path
+        for path in ("/", "/boards/mixed-study", "/sample"):   # the share image is on the configured host
+            page = srv.request("GET", path, headers=hostile)[1].decode()
+            assert "<meta property='og:image' content='https://stella.test/og.png'>" in page, path
+            assert "<meta name='twitter:image' content='https://stella.test/og.png'>" in page, path
         status, body, headers = srv.request("POST", "/pro/login", b"key=wrong",
                                             hostile | {"Content-Type": "application/x-www-form-urlencoded"})
         assert EVIL not in body.decode("utf-8", "replace") and all(EVIL not in v for _, v in headers)

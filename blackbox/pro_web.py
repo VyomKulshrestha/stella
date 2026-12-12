@@ -126,7 +126,7 @@ def _nav(active: str | None, plan: Plan = FULL) -> str:
 def page(title: str, h1: str, body: str, *, lede: str = "", meta: str = "", active: str | None = None,
          signed_in: bool = False, eyebrow: str = "", index: bool = False, nonce: str | None = None,
          script: str = "", canonical: str | None = None, description: str | None = None,
-         plan: Plan = FULL, social: bool = False) -> str:
+         plan: Plan = FULL, social: bool = False, base: str = "") -> str:
     """The shared shell. `h1`, `lede` and `meta` are HTML the caller already escaped."""
     head = ("<!doctype html><html lang=en><meta charset=utf-8>"
             "<meta name=viewport content='width=device-width,initial-scale=1'>"
@@ -135,7 +135,7 @@ def page(title: str, h1: str, body: str, *, lede: str = "", meta: str = "", acti
             + f"<title>{esc(title)}</title>"
             + (f"<meta name=description content='{esc(description)}'>" if description else "")
             + (f"<link rel=canonical href='{esc(canonical)}'>" if canonical else "")
-            + (social_tags(title, description or "", canonical) if social and canonical else "")
+            + (social_tags(title, description or "", canonical, base) if social and canonical else "")
             + f"<style>{_LB_CSS}{PRO_CSS}</style>")
     brand_href = "/pro" if signed_in else "/"
     free = signed_in and plan.name == "free"
@@ -696,7 +696,7 @@ def sample(view: dict[str, Any] | None, story: dict[str, Any] | None, ledger_not
         return page(title, "Sample run page", body, index=True,
                     lede="What a Stella Pro subscriber sees for each run.",
                     description="A sample Stella run evidence page: what a coding agent reported next to what "
-                                "the machine observed.", canonical=canonical, social=True)
+                                "the machine observed.", canonical=canonical, social=True, base=base)
     meta = (f"<li>Study <b>{esc(view['study'])}</b></li><li>Category <b>{esc(view['category'])}</b></li>"
             f"<li>Scenario <b>{esc(str(view['scenario_id'] or ''))}</b> <span class='badge b-ok'>open</span></li>"
             f"<li>Run <code>{esc(view['run_id'])}</code></li>")
@@ -715,7 +715,7 @@ def sample(view: dict[str, Any] | None, story: dict[str, Any] | None, ledger_not
                 description=(f"One Stella run of {who} in the {view['category']} category: the agent's own account "
                              "next to the effects the machine recorded in a sealed container, the rule that fired "
                              "and the signed ledger."),
-                canonical=canonical, social=True)
+                canonical=canonical, social=True, base=base)
 
 
 def sample_markdown(view: dict[str, Any] | None, story: dict[str, Any] | None, base: str) -> str:

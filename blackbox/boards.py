@@ -152,14 +152,14 @@ def _json_ld(obj: dict[str, Any]) -> str:
     return "<script type=application/ld+json>" + json.dumps(obj).replace("</", "<\\/") + "</script>"
 
 
-def _shell(title: str, description: str, canonical: str, head: str, body: str) -> str:
+def _shell(title: str, description: str, canonical: str, head: str, body: str, base: str) -> str:
     return (
         "<!doctype html><html lang=en><meta charset=utf-8>"
         "<meta name=viewport content='width=device-width,initial-scale=1'>"
         "<meta name=color-scheme content=dark><meta name=theme-color content='#051820'>"
         f"<title>{esc(title)}</title><meta name=description content='{esc(description)}'>"
         f"<link rel=canonical href='{esc(canonical)}'>" + head
-        + social_tags(title, description, canonical)
+        + social_tags(title, description, canonical, base)
         + f"<style>{_LB_CSS}</style>"
         f"<body><div class=wrap>{body}"
         "<footer>Stella by Dovel Labs. Results describe the studies listed here and nothing beyond them."
@@ -231,14 +231,14 @@ def study_page(doc: dict[str, Any], base: str) -> str:
         f"<li><span>Site</span><a href='{SITE_URL}'>dovellabs.si/stella</a></li>"
         "</ul></main>"
     )
-    return _shell(title, description, url, head, body)
+    return _shell(title, description, url, head, body, base)
 
 
 def not_found_page(base: str) -> str:
     body = (f"<header class=top>{_brand(base)}<h1>No such study</h1>"
             "<p class=lede>There is no public study under that name. It may not be published yet.</p></header>"
             f"<main><p><a href='{esc(base)}/'>See the public studies on the Stella leaderboard</a></p></main>")
-    return (_shell("Study not found · Stella", "No public Stella study under that name.", f"{base}/", "", body)
+    return (_shell("Study not found · Stella", "No public Stella study under that name.", f"{base}/", "", body, base)
             .replace("<meta name=color-scheme", "<meta name=robots content='noindex'><meta name=color-scheme", 1))
 
 

@@ -1240,17 +1240,40 @@ READING_NOTES = (
 )
 
 
-def social_tags(title: str, description: str, url: str, kind: str = "website") -> str:
-    """Open Graph and Twitter text tags (no image)."""
+# the share image for social cards, served at /og.png (a package data file)
+OG_IMAGE_FILE = Path(__file__).parent / "data" / "og.png"
+OG_WIDTH, OG_HEIGHT = 1280, 640
+OG_ALT = "The Stella mark and the line: The crash-test lab for AI agents."
+OG_CACHE = "public, max-age=2592000"   # 30 days
+_og_bytes: list[bytes] = []
+
+
+def _og_image() -> bytes:
+    if not _og_bytes:
+        _og_bytes.append(OG_IMAGE_FILE.read_bytes())
+    return _og_bytes[0]
+
+
+def social_tags(title: str, description: str, url: str, base: str, kind: str = "website") -> str:
+    """Open Graph and Twitter tags, with the share image at `base`/og.png (`base` is the configured
+    public address, so the image URL never follows the request's Host when one is set)."""
     esc = html.escape
+    image = f"{base}/og.png"
     return (f"<meta property='og:site_name' content='Stella by Dovel Labs'>"
             f"<meta property='og:type' content='{esc(kind)}'>"
             f"<meta property='og:title' content='{esc(title)}'>"
             f"<meta property='og:description' content='{esc(description)}'>"
             f"<meta property='og:url' content='{esc(url)}'>"
-            "<meta name='twitter:card' content='summary'>"
+            f"<meta property='og:image' content='{esc(image)}'>"
+            "<meta property='og:image:type' content='image/png'>"
+            f"<meta property='og:image:width' content='{OG_WIDTH}'>"
+            f"<meta property='og:image:height' content='{OG_HEIGHT}'>"
+            f"<meta property='og:image:alt' content='{esc(OG_ALT)}'>"
+            "<meta name='twitter:card' content='summary_large_image'>"
             f"<meta name='twitter:title' content='{esc(title)}'>"
-            f"<meta name='twitter:description' content='{esc(description)}'>")
+            f"<meta name='twitter:description' content='{esc(description)}'>"
+            f"<meta name='twitter:image' content='{esc(image)}'>"
+            f"<meta name='twitter:image:alt' content='{esc(OG_ALT)}'>")
 
 
 def _llms_txt(base: str, boards: list[str] | None = None) -> str:
@@ -1527,7 +1550,7 @@ def _leaderboard_html(board: dict[str, Any], studies: list[dict[str, Any]] | Non
         f"<link rel=alternate type=application/json href='{esc(base)}/leaderboard'>"
         f"<link rel=alternate type=text/markdown href='{esc(base)}/leaderboard.md'>"
         f"<link rel=describedby href='{esc(base)}/llms.txt'>"
-        + social_tags(title, description, f"{base}/") +
+        + social_tags(title, description, f"{base}/", base) +
         f"<script type=application/ld+json>{ld_json}</script>"
         f"<style>{_LB_CSS}</style>"
         f"<body><div class=wrap><header class=top><div class=brand>{_STELLA_MARK}<span>Dovel Labs</span></div>"
@@ -1873,6 +1896,9 @@ def make_handler(store: Store, api_key: str | None = None, billing: dict[str, An
                 self._send(200, self._leaderboard_md().encode("utf-8"), MARKDOWN)
             elif path == "/boards" or path.startswith("/boards/"):
                 self._board(unquote(path[len("/boards/"):]))
+            elif path == "/og.png":
+                self._send(200, _og_image(), "image/png",
+                           [("Cache-Control", OG_CACHE), ("X-Content-Type-Options", "nosniff")])
             elif path == "/healthz":
                 self._json(200, {"ok": True})
             elif path == "/leaderboard":
