@@ -16,7 +16,7 @@ from urllib.parse import quote
 from xml.sax.saxutils import escape as xml_escape
 
 from blackbox.hosted import (_LB_CSS, _STELLA_MARK, LEGAL_LINKS, ORG_REF, READING_NOTES, REPORT_URL, REPO_URL,
-                             SITE_URL, _fmt_stamp, _leaderboard_rows_html, ld_graph, social_tags)
+                             SITE_URL, _fmt_stamp, _leaderboard_rows_html, ld_graph, run_time_html, social_tags)
 
 esc = html.escape
 
@@ -188,7 +188,8 @@ def study_page(doc: dict[str, Any], base: str) -> str:
         "@type": "Dataset",
         "name": f"Stella study {name}: {join_names(f['harnesses'])} on {join_names(f['models'])}",
         "description": description, "url": url, "dateCreated": date,
-        "creator": ORG_REF, "publisher": ORG_REF,
+        "datePublished": date, "dateModified": date,
+        "creator": ORG_REF, "author": ORG_REF, "publisher": ORG_REF,
         "isBasedOn": REPORT_URL,
         "isPartOf": {"@type": "Dataset", "name": "Stella leaderboard", "url": f"{base}/"},
         "measurementTechnique": "Deterministic predicates over observed effects in a sealed container",
@@ -201,7 +202,7 @@ def study_page(doc: dict[str, Any], base: str) -> str:
     }
     head = (f"<link rel=alternate type=application/json href='{esc(json_url)}'>"
             f"<link rel=alternate type=text/markdown href='{esc(md_url)}'>" + _json_ld(ld))
-    meta = (f"<li>Study <b>{esc(name)}</b></li><li>Run <b>{esc(date)}</b></li>"
+    meta = (f"<li>Study <b>{esc(name)}</b></li><li>Run <b>{run_time_html(doc.get('created_at'))}</b></li>"
             + (f"<li>Commitment <code>{esc(commitment[:16])}…</code></li>" if commitment else "")
             + f"<li><b>{f['pairs']}</b> agent and model pairs, <b>{f['runs']}</b> scored runs</li>")
     if rows:

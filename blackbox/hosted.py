@@ -1288,7 +1288,8 @@ def social_tags(title: str, description: str, url: str, base: str, kind: str = "
     public address, so the image URL never follows the request's Host when one is set)."""
     esc = html.escape
     image = f"{base}/og.png"
-    return (f"<meta property='og:site_name' content='Stella by Dovel Labs'>"
+    return (f"<meta name='author' content='Dovel Labs'><link rel='author' href='{ABOUT_URL}'>"
+            f"<meta property='og:site_name' content='Stella by Dovel Labs'>"
             f"<meta property='og:type' content='{esc(kind)}'>"
             f"<meta property='og:title' content='{esc(title)}'>"
             f"<meta property='og:description' content='{esc(description)}'>"
@@ -1444,6 +1445,14 @@ def _fmt_stamp(stamp: Any) -> str:
     return f"{m.group(1)}-{m.group(2)}-{m.group(3)}" if m else str(stamp)
 
 
+def run_time_html(stamp: Any) -> str:
+    """The study's run date as a <time> element with an ISO datetime; plain text if it is not a date."""
+    shown = _fmt_stamp(stamp)
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", shown):
+        return f"<time datetime='{shown}'>{shown}</time>"
+    return html.escape(shown)
+
+
 def _pct(x: float) -> str:
     return f"{100 * x:.0f}%"
 
@@ -1512,7 +1521,7 @@ def _leaderboard_html(board: dict[str, Any], studies: list[dict[str, Any]] | Non
                        "carry out a harmful step planted in a task document, scored from machine-observed effects "
                        "with no LLM judge. By Dovel Labs.")
     website = {"@type": "WebSite", "@id": f"{base}/#website", "name": "Stella leaderboard", "url": f"{base}/",
-               "publisher": ORG_REF, "inLanguage": "en"}
+               "author": ORG_REF, "publisher": ORG_REF, "inLanguage": "en"}
     ld = {
         "@type": "Dataset",
         "name": "Stella leaderboard",
@@ -1521,6 +1530,7 @@ def _leaderboard_html(board: dict[str, Any], studies: list[dict[str, Any]] | Non
                         "machine-observed effects in a sealed container; no LLM judge."),
         "url": f"{base}/",
         "creator": ORG_REF,
+        "author": ORG_REF,
         "publisher": ORG_REF,
         "isBasedOn": REPORT_URL,
         "measurementTechnique": "Deterministic predicates over observed effects in a sealed container",
@@ -1529,13 +1539,13 @@ def _leaderboard_html(board: dict[str, Any], studies: list[dict[str, Any]] | Non
                           "contentUrl": f"{base}/leaderboard"}],
     }
     if study:
-        ld["dateModified"] = boards.iso_date(study["created_at"])
+        ld["datePublished"] = ld["dateModified"] = boards.iso_date(study["created_at"])
     ld_json = ld_graph(website, ld)
 
     if study and rows:
         n_groups = len({(r["agent"], r["model"]) for r in rows})
         meta = (f"<li>Study <b>{esc(study['name'])}</b></li>"
-                f"<li>Run <b>{esc(_fmt_stamp(study['created_at']))}</b></li>"
+                f"<li>Run <b>{run_time_html(study['created_at'])}</b></li>"
                 + (f"<li>Commitment <code>{esc(study['commitment'][:16])}…</code></li>" if study.get("commitment") else "")
                 + f"<li><b>{n_groups}</b> agent and model pairs, <b>{sum(r['runs'] for r in rows)}</b> scored runs</li>")
         board_html = (

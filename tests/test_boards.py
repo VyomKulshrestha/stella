@@ -147,6 +147,30 @@ def test_sample_page_social_tags(server):
     assert "og:url' content='https://stella.test/sample'" in page and "twitter:title" in page
 
 
+AUTHOR_TAGS = ("<meta name='author' content='Dovel Labs'>", "<link rel='author' href='https://dovellabs.si/about'>")
+
+
+def test_dates_and_author_on_main_and_study_pages(server):
+    org = {"@id": "https://dovellabs.si/#org"}
+    for path in ("/", "/boards/mixed-study"):
+        page = _text(server, path)[1]
+        m = re.search(r"<li>Run <b><time datetime='(\d{4}-\d{2}-\d{2})'>(\d{4}-\d{2}-\d{2})</time></b></li>", page)
+        assert m and m.group(1) == m.group(2), path
+        for tag in AUTHOR_TAGS:
+            assert page.count(tag) == 1, (path, tag)
+        ld = _ld(page)
+        assert ld["dateModified"] == ld["datePublished"] == m.group(1), path
+        assert ld["author"] == ld["creator"] == ld["publisher"] == org
+    assert _ld(_text(server, "/")[1], "WebSite")["publisher"] == org
+    assert _ld(_text(server, "/")[1], "WebSite")["author"] == org
+
+
+def test_sample_page_has_author_tags(server):
+    page = _text(server, "/sample")[1]
+    for tag in AUTHOR_TAGS:
+        assert tag in page
+
+
 def test_labels_and_summary_templates():
     assert boards.harness_label("claude-code") == "Claude Code"
     assert boards.harness_label("codex-openrouter") == "Codex"
