@@ -200,11 +200,13 @@ def test_claim_page_welcomes_the_buyer(server):
 
 PRIVACY = "<a href='https://dovellabs.si/privacy'>Privacy</a>"
 TERMS = "<a href='https://dovellabs.si/terms'>Terms</a>"
+ABOUT = "<a href='https://dovellabs.si/about'>About</a>"
+CONTACT = "<a href='https://dovellabs.si/contact'>Contact</a>"
 TERMS_SENTENCE = ("Using the hosted service means you accept the <a href='https://dovellabs.si/terms'>terms</a>; the "
                   "<a href='https://dovellabs.si/privacy'>privacy policy</a> says what we store.")
 
 
-def test_every_footer_links_privacy_and_terms(server):
+def test_every_footer_links_about_contact_privacy_and_terms(server):
     raw = derive_key(DERIVE, "chk_7")
     server.store.issue_key("buyer@example.com", plan="pro", provider="polar", provider_ref="sub_7", raw=raw)
     h = _signed_in(server, raw)
@@ -214,12 +216,13 @@ def test_every_footer_links_privacy_and_terms(server):
                   for p in ("/pro", "/pro/studies/mixed-study", "/pro/vault", "/pro/key", "/pro/nope")})
     for where, text in pages.items():
         footer = text[text.index("<footer>"):text.index("</footer>")]
-        assert PRIVACY in footer and TERMS in footer, where
+        assert PRIVACY in footer and TERMS in footer and ABOUT in footer and CONTACT in footer, where
     # the sign-in form and the shown key carry the one sentence; signed-in pages do not repeat it
     assert TERMS_SENTENCE in pages["/pro"] and TERMS_SENTENCE in pages["/claim?checkout_id=chk_7"]
     assert TERMS_SENTENCE not in pages["signed in /pro"]
     llms = server.get("/llms.txt")[1].decode()
     assert "(https://dovellabs.si/privacy)" in llms and "(https://dovellabs.si/terms)" in llms
+    assert "(https://dovellabs.si/about)" in llms and "(https://dovellabs.si/contact)" in llms
 
 
 def test_sample_page_shows_an_open_run_only(server, mixed):

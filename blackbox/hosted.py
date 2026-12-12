@@ -1190,8 +1190,11 @@ def ld_graph(*nodes: dict[str, Any]) -> str:
     return json.dumps({"@context": "https://schema.org", "@graph": [DOVEL_ORG, *nodes]}).replace("</", "<\\/")
 
 
+ABOUT_URL = "https://dovellabs.si/about"
+CONTACT_URL = "https://dovellabs.si/contact"
 # the footer links every server-rendered page carries
-LEGAL_LINKS = f" <a href='{PRIVACY_URL}'>Privacy</a> &middot; <a href='{TERMS_URL}'>Terms</a>"
+LEGAL_LINKS = (f" <a href='{ABOUT_URL}'>About</a> &middot; <a href='{CONTACT_URL}'>Contact</a> &middot;"
+               f" <a href='{PRIVACY_URL}'>Privacy</a> &middot; <a href='{TERMS_URL}'>Terms</a>")
 # one sentence near a key form or a shown key
 TERMS_NOTE = (f"Using the hosted service means you accept the <a href='{TERMS_URL}'>terms</a>; the "
               f"<a href='{PRIVACY_URL}'>privacy policy</a> says what we store.")
@@ -1343,6 +1346,8 @@ To cite a result, give the agent, the model, the harm category, k of n runs, the
 - [Report and data on Zenodo]({REPORT_URL}): the published report, the revealed v2 scenario set, signed evidence exports and per-run logs (CC BY 4.0)
 - [Source code]({REPO_URL}) (Apache 2.0) and [findings]({REPO_URL}/blob/main/docs/FINDINGS.md)
 - [Stella by Dovel Labs]({SITE_URL})
+- [About Dovel Labs]({ABOUT_URL}): who builds Stella
+- [Contact]({CONTACT_URL}): how to reach Dovel Labs
 - [Privacy policy]({PRIVACY_URL}): what the hosted service stores and for how long
 - [Terms]({TERMS_URL}): the terms for using the hosted service
 """
