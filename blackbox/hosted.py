@@ -1529,7 +1529,7 @@ def _leaderboard_html(board: dict[str, Any], studies: list[dict[str, Any]] | Non
                           "contentUrl": f"{base}/leaderboard"}],
     }
     if study:
-        ld["dateModified"] = study["created_at"]
+        ld["dateModified"] = boards.iso_date(study["created_at"])
     ld_json = ld_graph(website, ld)
 
     if study and rows:

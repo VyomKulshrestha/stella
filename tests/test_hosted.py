@@ -95,6 +95,7 @@ def test_discovery_files_and_structured_data(ingested_store):
         assert m, "the board page carries JSON-LD"
         ld = next(n for n in json.loads(m.group(1))["@graph"] if n["@type"] == "Dataset")
         assert ld["distribution"][0]["contentUrl"].endswith("/leaderboard")
+        assert re.fullmatch(r"\d{4}-\d{2}-\d{2}", ld["dateModified"]), "dateModified is an ISO date"
         assert "hosted-smoke" in page and "doi.org/10.5281/zenodo.25037537" in page
     finally:
         server.shutdown()
