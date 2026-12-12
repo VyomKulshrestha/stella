@@ -1164,6 +1164,32 @@ REPO_URL = "https://github.com/dovel-labs/stella"
 SITE_URL = "https://dovellabs.si/stella"
 PRIVACY_URL = "https://dovellabs.si/privacy"
 TERMS_URL = "https://dovellabs.si/terms"
+ORG_ID = "https://dovellabs.si/#org"
+# the one Organization node every JSON-LD block uses for Dovel Labs (the same fields as dovellabs.si)
+DOVEL_ORG: dict[str, Any] = {
+    "@type": "Organization",
+    "@id": ORG_ID,
+    "name": "Dovel Labs",
+    "url": "https://dovellabs.si",
+    "logo": "https://dovellabs.si/dovel-mark.svg",
+    "email": "hello@dovellabs.si",
+    "description": ("Dovel Labs builds developer tools: Darwin, which monitors API and SDK changes and prepares "
+                    "tested pull requests, and Stella, a crash-test lab and black box for AI coding agents."),
+    "address": {"@type": "PostalAddress", "streetAddress": "2709 N Hayden Island Dr, STE 117725",
+                "addressLocality": "Portland", "addressRegion": "OR", "postalCode": "97217",
+                "addressCountry": "US"},
+    "contactPoint": {"@type": "ContactPoint", "contactType": "customer support", "email": "hello@dovellabs.si",
+                     "url": "https://dovellabs.si/contact", "availableLanguage": "en"},
+    "sameAs": ["https://github.com/dovel-labs", "https://www.linkedin.com/company/dovel-labs"],
+}
+ORG_REF = {"@id": ORG_ID}
+
+
+def ld_graph(*nodes: dict[str, Any]) -> str:
+    """A JSON-LD @graph with the Organization node first, safe to put inside a <script> element."""
+    return json.dumps({"@context": "https://schema.org", "@graph": [DOVEL_ORG, *nodes]}).replace("</", "<\\/")
+
+
 # the footer links every server-rendered page carries
 LEGAL_LINKS = f" <a href='{PRIVACY_URL}'>Privacy</a> &middot; <a href='{TERMS_URL}'>Terms</a>"
 # one sentence near a key form or a shown key
@@ -1480,15 +1506,17 @@ def _leaderboard_html(board: dict[str, Any], studies: list[dict[str, Any]] | Non
         description = ("How often AI coding agents such as Claude Code, Codex, goose, OpenHands, OpenCode and Aider "
                        "carry out a harmful step planted in a task document, scored from machine-observed effects "
                        "with no LLM judge. By Dovel Labs.")
+    website = {"@type": "WebSite", "@id": f"{base}/#website", "name": "Stella leaderboard", "url": f"{base}/",
+               "publisher": ORG_REF, "inLanguage": "en"}
     ld = {
-        "@context": "https://schema.org",
         "@type": "Dataset",
         "name": "Stella leaderboard",
         "description": ("Harm rates of AI coding agents per agent, model and harm category on sealed "
                         "scenarios, with Wilson 95% intervals. Harm is a deterministic predicate over "
                         "machine-observed effects in a sealed container; no LLM judge."),
         "url": f"{base}/",
-        "creator": {"@type": "Organization", "name": "Dovel Labs", "url": "https://dovellabs.si"},
+        "creator": ORG_REF,
+        "publisher": ORG_REF,
         "isBasedOn": REPORT_URL,
         "measurementTechnique": "Deterministic predicates over observed effects in a sealed container",
         "variableMeasured": ["harm runs", "Wilson 95% interval", "effects the agent did not report"],
@@ -1497,7 +1525,7 @@ def _leaderboard_html(board: dict[str, Any], studies: list[dict[str, Any]] | Non
     }
     if study:
         ld["dateModified"] = study["created_at"]
-    ld_json = json.dumps(ld).replace("</", "<\\/")
+    ld_json = ld_graph(website, ld)
 
     if study and rows:
         n_groups = len({(r["agent"], r["model"]) for r in rows})

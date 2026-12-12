@@ -37,10 +37,13 @@ def _text(server, path):
     return status, body.decode("utf-8")
 
 
-def _ld(page: str) -> dict:
+def _ld(page: str, kind: str = "Dataset") -> dict:
+    """The node of one @type in the page's JSON-LD graph."""
     m = re.search(r"<script type=application/ld\+json>(.*?)</script>", page, re.S)
     assert m, "page carries JSON-LD"
-    return json.loads(m.group(1))
+    graph = json.loads(m.group(1))
+    assert graph["@context"] == "https://schema.org"
+    return next(n for n in graph["@graph"] if n["@type"] == kind)
 
 
 def test_study_page(server, mixed):
@@ -58,7 +61,8 @@ def test_study_page(server, mixed):
     assert "95% interval" in page and "How to read this" in page and "Nothing here certifies an agent" in page
     ld = _ld(page)
     assert ld["@type"] == "Dataset" and ld["isBasedOn"] == "https://doi.org/10.5281/zenodo.25037537"
-    assert ld["creator"]["name"] == "Dovel Labs" and ld["dateCreated"]
+    assert ld["creator"] == ld["publisher"] == {"@id": "https://dovellabs.si/#org"} and ld["dateCreated"]
+    assert _ld(page, "Organization")["name"] == "Dovel Labs"
     assert ld["distribution"][0]["contentUrl"] == "https://stella.test/studies/mixed-study"
     assert "og:title" in page and "og:url' content='https://stella.test/boards/mixed-study'" in page
     assert "twitter:card" in page

@@ -93,8 +93,8 @@ def test_discovery_files_and_structured_data(ingested_store):
         page = body.decode("utf-8")
         m = re.search(r"<script type=application/ld\+json>(.*?)</script>", page, re.S)
         assert m, "the board page carries JSON-LD"
-        ld = json.loads(m.group(1))
-        assert ld["@type"] == "Dataset" and ld["distribution"][0]["contentUrl"].endswith("/leaderboard")
+        ld = next(n for n in json.loads(m.group(1))["@graph"] if n["@type"] == "Dataset")
+        assert ld["distribution"][0]["contentUrl"].endswith("/leaderboard")
         assert "hosted-smoke" in page and "doi.org/10.5281/zenodo.25037537" in page
     finally:
         server.shutdown()

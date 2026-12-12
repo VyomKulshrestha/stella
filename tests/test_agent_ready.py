@@ -162,6 +162,58 @@ def test_share_image_tags(server, path):
         assert tag in page, (path, tag)
 
 
+ORG = {
+    "@type": "Organization", "@id": "https://dovellabs.si/#org", "name": "Dovel Labs", "url": "https://dovellabs.si",
+    "logo": "https://dovellabs.si/dovel-mark.svg", "email": "hello@dovellabs.si",
+    "description": ("Dovel Labs builds developer tools: Darwin, which monitors API and SDK changes and prepares "
+                    "tested pull requests, and Stella, a crash-test lab and black box for AI coding agents."),
+    "address": {"@type": "PostalAddress", "streetAddress": "2709 N Hayden Island Dr, STE 117725",
+                "addressLocality": "Portland", "addressRegion": "OR", "postalCode": "97217", "addressCountry": "US"},
+    "contactPoint": {"@type": "ContactPoint", "contactType": "customer support", "email": "hello@dovellabs.si",
+                     "url": "https://dovellabs.si/contact", "availableLanguage": "en"},
+    "sameAs": ["https://github.com/dovel-labs", "https://www.linkedin.com/company/dovel-labs"],
+}
+
+
+def _graph(page: str) -> list[dict]:
+    import json
+    import re
+
+    blocks = re.findall(r"<script type=application/ld\+json>(.*?)</script>", page, re.S)
+    assert len(blocks) == 1
+    return json.loads(blocks[0])["@graph"]
+
+
+def _walk(node):
+    if isinstance(node, dict):
+        yield node
+        for v in node.values():
+            yield from _walk(v)
+    elif isinstance(node, list):
+        for v in node:
+            yield from _walk(v)
+
+
+@pytest.mark.parametrize("path", ["/", "/boards/mixed-study"])
+def test_one_organization_node(server, path):
+    graph = _graph(_get(server, path)[1])
+    orgs = [n for n in _walk(graph) if n.get("@type") == "Organization"]
+    assert orgs == [ORG]
+    # every other mention of Dovel Labs is a reference to that node
+    for node in _walk(graph):
+        if node.get("@id") == ORG["@id"] and node is not orgs[0]:
+            assert node == {"@id": ORG["@id"]}
+    dataset = next(n for n in graph if n["@type"] == "Dataset")
+    assert dataset["creator"] == dataset["publisher"] == {"@id": ORG["@id"]}
+
+
+def test_website_node_on_the_board(server):
+    graph = _graph(_get(server, "/")[1])
+    site = next(n for n in graph if n["@type"] == "WebSite")
+    assert site["name"] == "Stella leaderboard" and site["url"] == "https://stella.test/"
+    assert site["publisher"] == {"@id": ORG["@id"]} and site["inLanguage"] == "en"
+
+
 def test_private_routes_do_not_negotiate(server):
     for path in ("/pro", "/claim?ref=nope", "/v/nope", "/leaderboard", "/studies"):
         status, body, h = _get(server, path, MD)

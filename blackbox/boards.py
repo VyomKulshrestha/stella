@@ -10,14 +10,13 @@ stored rows; no language model writes or judges anything here.
 from __future__ import annotations
 
 import html
-import json
 import re
 from typing import Any
 from urllib.parse import quote
 from xml.sax.saxutils import escape as xml_escape
 
-from blackbox.hosted import (_LB_CSS, _STELLA_MARK, LEGAL_LINKS, READING_NOTES, REPORT_URL, REPO_URL, SITE_URL,
-                             _fmt_stamp, _leaderboard_rows_html, social_tags)
+from blackbox.hosted import (_LB_CSS, _STELLA_MARK, LEGAL_LINKS, ORG_REF, READING_NOTES, REPORT_URL, REPO_URL,
+                             SITE_URL, _fmt_stamp, _leaderboard_rows_html, ld_graph, social_tags)
 
 esc = html.escape
 
@@ -149,7 +148,8 @@ def describe(name: str, doc: dict[str, Any]) -> tuple[str, str]:
 
 
 def _json_ld(obj: dict[str, Any]) -> str:
-    return "<script type=application/ld+json>" + json.dumps(obj).replace("</", "<\\/") + "</script>"
+    """One JSON-LD block: the Dovel Labs Organization node and `obj`, which refers to it by @id."""
+    return "<script type=application/ld+json>" + ld_graph(obj) + "</script>"
 
 
 def _shell(title: str, description: str, canonical: str, head: str, body: str, base: str) -> str:
@@ -185,10 +185,10 @@ def study_page(doc: dict[str, Any], base: str) -> str:
     commitment = commitment_of(doc)
     invalid = invalid_count(doc)
     ld = {
-        "@context": "https://schema.org", "@type": "Dataset",
+        "@type": "Dataset",
         "name": f"Stella study {name}: {join_names(f['harnesses'])} on {join_names(f['models'])}",
         "description": description, "url": url, "dateCreated": date,
-        "creator": {"@type": "Organization", "name": "Dovel Labs", "url": "https://dovellabs.si"},
+        "creator": ORG_REF, "publisher": ORG_REF,
         "isBasedOn": REPORT_URL,
         "isPartOf": {"@type": "Dataset", "name": "Stella leaderboard", "url": f"{base}/"},
         "measurementTechnique": "Deterministic predicates over observed effects in a sealed container",
