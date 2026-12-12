@@ -1191,6 +1191,27 @@ def wants_markdown(accept: str | None) -> bool:
     return "text/markdown" in types and "text/html" not in types
 
 
+# subscriber, admin and integrity routes: never negotiated, their errors stay JSON
+NO_NEGOTIATION = ("/pro", "/claim", "/private", "/admin", "/webhook", "/feed", "/v")
+
+
+def _not_found_md(base: str) -> str:
+    """The 404 an agent gets when it asks for markdown. Fixed text: nothing from the request is echoed."""
+    return f"""# Not found
+
+Nothing is published at this address.
+
+This is the Stella leaderboard by Dovel Labs: public results from a crash-test lab for AI coding agents. Each row counts how many sealed runs of one agent and model carried out a harmful step planted in a project file, with a 95% interval.
+
+- [Board]({base}/)
+- [Current board (markdown)]({base}/leaderboard.md)
+- [Sample run evidence]({base}/sample)
+- [Guide for assistants]({base}/llms.txt)
+- [Sitemap]({base}/sitemap.xml)
+- [Public studies (JSON)]({base}/studies)
+"""
+
+
 def _robots_txt(base: str) -> str:
     return f"""User-agent: *
 Content-Signal: search=yes, ai-input=yes, ai-train=no, use=reference
@@ -1872,8 +1893,12 @@ def make_handler(store: Store, api_key: str | None = None, billing: dict[str, An
                 self._private_get([unquote(p) for p in path[len("/private"):].split("/") if p], q)
             elif indexnow and path == f"/{indexnow}.txt":
                 self._send(200, indexnow.encode("ascii"), "text/plain; charset=utf-8")
-            else:
+            elif any(path == p or path.startswith(p + "/") for p in NO_NEGOTIATION):
                 self._json(404, {"error": "not found"})
+            elif self._md():
+                self._markdown(404, _not_found_md(self._base()), [VARY_ACCEPT])
+            else:
+                self._send(404, json.dumps({"error": "not found"}, indent=2).encode("utf-8"), headers=[VARY_ACCEPT])
 
         @staticmethod
         def _public_docs() -> list[dict[str, Any]]:
@@ -1893,7 +1918,10 @@ def make_handler(store: Store, api_key: str | None = None, billing: dict[str, An
                 return
             doc = store.public_study(name) if name else None
             if doc is None:
-                self._html(404, boards.not_found_page(self._base()))
+                if self._md():
+                    self._markdown(404, _not_found_md(self._base()), [VARY_ACCEPT])
+                else:
+                    self._html(404, boards.not_found_page(self._base()), [VARY_ACCEPT])
                 return
             if self._md():   # /boards/<name> with Accept: text/markdown is /boards/<name>.md
                 self._markdown(200, boards.board_markdown(doc, self._base()), [VARY_ACCEPT])

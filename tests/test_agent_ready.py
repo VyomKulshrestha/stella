@@ -93,6 +93,36 @@ def test_sample_markdown_without_an_open_run(tmp_path, mixed):
         store.close()
 
 
+LINKS_404 = ("https://stella.test/", "https://stella.test/leaderboard.md", "https://stella.test/sample",
+             "https://stella.test/llms.txt", "https://stella.test/sitemap.xml", "https://stella.test/studies")
+
+
+@pytest.mark.parametrize("path", ["/nope-echo-me", "/boards/echo-me", "/boards/echo-me.md",
+                                  "/nope-echo-me?q=echo-me", "/a/b/echo-me"])
+def test_markdown_404(server, path):
+    status, md, h = _get(server, path, MD | {"X-Echo": "echo-me", "Referer": "https://echo-me.example/"})
+    assert status == 404 and h["content-type"].startswith("text/markdown") and h["vary"] == "Accept"
+    assert md.startswith("# Not found") and "Stella leaderboard" in md
+    for link in LINKS_404:
+        assert f"({link})" in md
+    assert "echo-me" not in md and "nope" not in md and "<" not in md
+
+
+def test_html_and_json_404s_stay_as_they_were(server):
+    status, page, h = _get(server, "/boards/nope", BROWSER)
+    assert status == 404 and page.startswith("<!doctype html>") and "noindex" in page and h["vary"] == "Accept"
+    status, body, h = _get(server, "/nope", BROWSER)
+    assert status == 404 and h["content-type"] == "application/json" and '"not found"' in body
+    assert h["vary"] == "Accept"
+    status, body, h = _get(server, "/nope")
+    assert status == 404 and h["content-type"] == "application/json"
+    # subscriber, admin and integrity paths keep their JSON 404 and do not vary
+    for path in ("/pro/nope", "/private/nope", "/admin/nope", "/feed/nope", "/v/nope", "/claim/nope", "/webhook/x"):
+        status, body, h = _get(server, path, MD)
+        assert not h["content-type"].startswith("text/markdown"), path
+        assert "vary" not in h, path
+
+
 def test_private_routes_do_not_negotiate(server):
     for path in ("/pro", "/claim?ref=nope", "/v/nope", "/leaderboard", "/studies"):
         status, body, h = _get(server, path, MD)
