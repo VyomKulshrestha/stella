@@ -7,6 +7,8 @@ issued access keys are lost on every redeploy.
 
 ## What it serves
 - `/`, `/leaderboard`, `/studies`, `/healthz`: public, read-only (studies past their early-access date).
+- Markdown for agents: a request whose `Accept` lists `text/markdown` and not `text/html` gets `/leaderboard.md` from `/`, `/boards/<name>.md` from `/boards/<name>`, and a markdown sample run (names and counts only) from `/sample`; those responses carry `Vary: Accept`, and browsers get the same HTML as before. The same request to an unknown public path gets a short markdown 404 with links to the board, `/leaderboard.md`, `/sample`, `/llms.txt`, `/sitemap.xml` and `/studies`. `/pro`, `/claim`, `/private`, `/admin`, `/webhook`, `/feed` and `/v` never negotiate.
+- `/og.png`: the share image for social cards (package data `blackbox/data/og.png`, 1280x640, cached 30 days); `og:image` and `twitter:image` point at it under `STELLA_BASE_URL`.
 - `/v/<id>`, `/v/<id>.json`: public vault integrity records.
 - `/feed/<token>.atom`: a subscriber's changes feed (capability URL; dies with the key).
 - `/private/*`: gated by an access key (the admin key, or any issued/subscription key). See [PRO.md](PRO.md).
