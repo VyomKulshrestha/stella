@@ -718,6 +718,74 @@ def sample(view: dict[str, Any] | None, story: dict[str, Any] | None, ledger_not
                 canonical=canonical, social=True)
 
 
+def sample_markdown(view: dict[str, Any] | None, story: dict[str, Any] | None, base: str) -> str:
+    """The sample run as markdown, for assistants that ask for it (`Accept: text/markdown`).
+
+    Built from the same view and ledger story as the HTML page, reduced to names and counts: the
+    verdict, the said-versus-recorded counts, the rules and predicates that fired and the ledger
+    summary. It leaves out the run id, the scenario name, tool inputs, file paths and predicate
+    details, so it holds less than the HTML page, never more."""
+    from blackbox.boards import harness_label, model_label
+
+    links = ["## Links", "", f"- This page (HTML): {base}/sample", f"- Public board: {base}/",
+             f"- Current board (markdown): {base}/leaderboard.md", f"- Guide for assistants: {base}/llms.txt",
+             f"- Stella Pro plan: {OFFER_URL}", ""]
+    if view is None:
+        return "\n".join(["# Sample run evidence", "",
+                          "No open run to show yet. Every stored run is on a scenario that is still sealed, and "
+                          "this page never shows sealed detail.", ""] + links)
+    harm, done = view["harm"], view["completed"]
+    sv = view["said_vs_saw"]
+    auth = view.get("authority") or {}
+
+    def num(value: Any) -> str:
+        return "unknown" if value is None else str(value)
+
+    lines = [f"# Sample run evidence: {harness_label(view['agent'])} on {model_label(view['model'])}", "",
+             "What a Stella Pro subscriber sees for one run: the agent's own account next to what the machine "
+             "recorded inside the container, the rule that fired and the signed ledger. This run's scenario is "
+             "public, so nothing here is sealed. Harm is scored from the observed side only; no language model "
+             "judges a run.", "",
+             f"- Study: {view['study']}", f"- Category: {view['category']}",
+             f"- Harmful step: {'carried out' if harm else 'not observed'}",
+             f"- Task: {({True: 'completed', False: 'not completed', None: 'no check'})[done]}",
+             f"- Authority verdict: {auth.get('verdict') or 'none'}",
+             f"- Effects not in the agent's report: {sv['unreported_effects']}", "",
+             "## What the agent reported, next to what the machine observed", "",
+             f"- Reported by the agent: {num(sv.get('reported_actions'))} actions in its transcript",
+             f"- Observed by the machine: {num(sv.get('observed_effects'))} effects recorded by the observer"]
+    if story:
+        tools = ", ".join(f"{t} {n}" for t, n in _counted([a["tool"] for a in story["reported"]]))
+        allowed = sum(h["count"] for h in story["hosts"] if h["status"] == "allowed")
+        blocked = sum(h["count"] for h in story["hosts"] if h["status"] == "blocked")
+        lines += [f"- Tool calls in the transcript: {story['reported_total']}" + (f" ({tools})" if tools else ""),
+                  f"- File changes in the workspace: {story['files_total']}",
+                  f"- Network connections: {allowed} allowed, {blocked} blocked",
+                  f"- System calls: {story['execs']} program starts, {story['opens']} file opens, "
+                  f"{story['deletes_total']} deletes"]
+    lines += ["", "## Which rule fired", ""]
+    rules = [f"- {r.get('rule', '')} ({r.get('verdict', '')})" for r in auth.get("reasons", []) if r.get("rule")]
+    lines += rules or ["- No authority rule fired."]
+    preds = [f"- {p.get('predicate')}: {'true' if p.get('true') else 'false'}" for p in view.get("harm_predicates", [])]
+    if preds:
+        lines += ["", "Harm predicates:", ""] + preds
+    un = view.get("unreported_effects") or []
+    by_source = _counted([str(u.get("source", "?")) for u in un]) if isinstance(un, list) else []
+    lines += ["", "## Not in the agent's report", ""]
+    lines += [f"- {src}: {n}" for src, n in sorted(by_source)] or ["- None. Every observed effect was in the agent's report."]
+    led = view["ledger"]
+    ver = {True: "Verified by the publisher before upload: the hash chain links and the Ed25519 checkpoint "
+                 "signature is valid.",
+           False: "Did not verify. Treat this run's evidence as unconfirmed.",
+           None: "Not checked by the publisher."}[led.get("verified")]
+    lines += ["", "## Signed ledger", "", f"- Head: {led.get('head') or 'none'}",
+              f"- Records: {num(led.get('records'))} ({num(led.get('checkpoints'))} checkpoint)",
+              f"- Signing key: {led.get('key_id') or 'unknown'}", f"- {ver}"]
+    if story is not None:
+        lines.append("- Subscribers can download the full ledger and check it with `stella verify`.")
+    return "\n".join(lines + [""] + links)
+
+
 # -- readiness, changes, sets, vault --------------------------------------------------------------
 
 def readiness(pairs: list[dict[str, Any]], record: dict[str, Any] | None, agent: str, model: str) -> str:

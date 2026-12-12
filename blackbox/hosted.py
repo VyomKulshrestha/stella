@@ -1170,6 +1170,27 @@ LEGAL_LINKS = f" <a href='{PRIVACY_URL}'>Privacy</a> &middot; <a href='{TERMS_UR
 TERMS_NOTE = (f"Using the hosted service means you accept the <a href='{TERMS_URL}'>terms</a>; the "
               f"<a href='{PRIVACY_URL}'>privacy policy</a> says what we store.")
 
+MARKDOWN = "text/markdown; charset=utf-8"
+VARY_ACCEPT = ("Vary", "Accept")   # on every response whose body depends on the Accept header
+
+
+def wants_markdown(accept: str | None) -> bool:
+    """True when an Accept header asks for text/markdown and does not also list text/html. Browsers
+    always list text/html, so they keep getting HTML; a type with q=0 counts as not listed."""
+    types: set[str] = set()
+    for part in (accept or "").split(","):
+        bits = [b.strip() for b in part.split(";")]
+        q = next((b.split("=", 1)[1] for b in bits[1:] if b.lower().startswith("q=")), "1")
+        try:
+            if float(q) <= 0:
+                continue
+        except ValueError:
+            pass
+        if bits[0]:
+            types.add(bits[0].lower())
+    return "text/markdown" in types and "text/html" not in types
+
+
 def _robots_txt(base: str) -> str:
     return f"""User-agent: *
 Content-Signal: search=yes, ai-input=yes, ai-train=no, use=reference
@@ -1653,8 +1674,21 @@ def make_handler(store: Store, api_key: str | None = None, billing: dict[str, An
         def _json(self, code: int, obj: Any) -> None:
             self._send(code, json.dumps(obj, indent=2).encode("utf-8"))
 
-        def _html(self, code: int, text: str) -> None:
-            self._send(code, text.encode("utf-8"), "text/html; charset=utf-8")
+        def _html(self, code: int, text: str, headers: list | None = None) -> None:
+            self._send(code, text.encode("utf-8"), "text/html; charset=utf-8", headers)
+
+        def _md(self) -> bool:
+            return wants_markdown(self.headers.get("Accept"))
+
+        def _markdown(self, code: int, text: str, headers: list | None = None) -> None:
+            self._send(code, text.encode("utf-8"), MARKDOWN, [("X-Content-Type-Options", "nosniff")] + (headers or []))
+
+        def _leaderboard_md(self) -> str:
+            from blackbox import boards
+
+            study = store.leaderboard()["study"]
+            doc = store.public_study(study["name"]) if study else None
+            return boards.board_markdown(doc, self._base(), current=True)
 
         def _route(self) -> tuple[str, dict[str, list[str]]]:
             parsed = urlparse(self.path)
@@ -1792,7 +1826,11 @@ def make_handler(store: Store, api_key: str | None = None, billing: dict[str, An
         def do_GET(self) -> None:
             path, q = self._route()
             if path == "/":
-                self._html(200, _leaderboard_html(store.leaderboard(), store.list_studies(), self._base()))
+                if self._md():
+                    self._markdown(200, self._leaderboard_md(), [VARY_ACCEPT])
+                else:
+                    self._html(200, _leaderboard_html(store.leaderboard(), store.list_studies(), self._base()),
+                               [VARY_ACCEPT])
             elif path == "/robots.txt":
                 self._send(200, _robots_txt(self._base()).encode("utf-8"), "text/plain; charset=utf-8")
             elif path == "/llms.txt":
@@ -1803,12 +1841,7 @@ def make_handler(store: Store, api_key: str | None = None, billing: dict[str, An
             elif path == "/sitemap.xml":
                 self._sitemap()
             elif path == "/leaderboard.md":
-                from blackbox import boards
-
-                study = store.leaderboard()["study"]
-                doc = store.public_study(study["name"]) if study else None
-                self._send(200, boards.board_markdown(doc, self._base(), current=True).encode("utf-8"),
-                           "text/markdown; charset=utf-8")
+                self._send(200, self._leaderboard_md().encode("utf-8"), MARKDOWN)
             elif path == "/boards" or path.startswith("/boards/"):
                 self._board(unquote(path[len("/boards/"):]))
             elif path == "/healthz":
@@ -1862,7 +1895,10 @@ def make_handler(store: Store, api_key: str | None = None, billing: dict[str, An
             if doc is None:
                 self._html(404, boards.not_found_page(self._base()))
                 return
-            self._html(200, boards.study_page(doc, self._base()))
+            if self._md():   # /boards/<name> with Accept: text/markdown is /boards/<name>.md
+                self._markdown(200, boards.board_markdown(doc, self._base()), [VARY_ACCEPT])
+            else:
+                self._html(200, boards.study_page(doc, self._base()), [VARY_ACCEPT])
 
         def _sitemap(self) -> None:
             from blackbox import boards
@@ -2486,13 +2522,17 @@ def make_handler(store: Store, api_key: str | None = None, billing: dict[str, An
 
             red = store.redactor()
             run = self._sample_run(red)
-            if run is None:
-                self._page(200, pro_web.sample(None, None, None, self._base()), red, private=False)
+            view = story = None
+            if run is not None:
+                released, withheld = store.scenario_access()
+                view = run_view(run, released, withheld, "", red)
+                story = pro_web.ledger_story(store.get_blob(run["ledger_blob"]))
+            if self._md():
+                self._markdown(200, red.scrub_text(pro_web.sample_markdown(view, story, self._base())),
+                               [VARY_ACCEPT])
                 return
-            released, withheld = store.scenario_access()
-            view = run_view(run, released, withheld, "", red)
-            story = pro_web.ledger_story(store.get_blob(run["ledger_blob"]))
-            self._page(200, pro_web.sample(view, story, None, self._base()), red, private=False)
+            self._page(200, pro_web.sample(view, story, None, self._base()), red, private=False,
+                       headers=[VARY_ACCEPT])
 
         # ---------------------------------------------------------------- POST / DELETE
 

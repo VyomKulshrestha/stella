@@ -78,6 +78,11 @@ def test_links_ignore_the_request_host_when_base_url_is_set(tmp_path):
             assert EVIL not in body.decode("utf-8", "replace"), path
             assert all(EVIL not in v for _, v in headers), path
             checked += 1
+        for path in ("/", "/boards/mixed-study", "/sample"):   # the markdown an agent asks for
+            status, body, headers = srv.request("GET", path, headers=hostile | {"Accept": "text/markdown"})
+            assert status == 200 and dict(headers)["Content-Type"].startswith("text/markdown"), path
+            assert EVIL not in body.decode("utf-8", "replace") and "https://stella.test/" in body.decode(), path
+            assert all(EVIL not in v for _, v in headers), path
         status, body, headers = srv.request("POST", "/pro/login", b"key=wrong",
                                             hostile | {"Content-Type": "application/x-www-form-urlencoded"})
         assert EVIL not in body.decode("utf-8", "replace") and all(EVIL not in v for _, v in headers)

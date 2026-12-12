@@ -75,6 +75,12 @@ def test_no_sealed_or_run_id_on_any_public_page(server, mixed):
         assert status == 200, path
         for s in hidden:
             assert s not in page, f"{path} leaks {s}"
+    # the markdown an agent gets by asking for it (Accept: text/markdown)
+    for path in ("/", "/boards/mixed-study", "/sample"):
+        status, page = server.get(path, {"Accept": "text/markdown"})
+        assert status == 200, path
+        for s in hidden:
+            assert s not in page.decode(), f"{path} as markdown leaks {s}"
 
 
 def test_unknown_and_non_public_studies_are_404(server):
