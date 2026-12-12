@@ -123,6 +123,22 @@ def test_html_and_json_404s_stay_as_they_were(server):
         assert "vary" not in h, path
 
 
+def test_llms_txt_says_when_to_use_it(server):
+    status, llms, _ = _get(server, "/llms.txt")
+    assert status == 200
+    section = llms[llms.index("## When to use this server, and when not to"):llms.index("## Data")]
+    for text in ("per harm category", "95% interval", "sample page", "sealed-safe",
+                 "Do not use it as a certification", "real-world damage", "different scenario sets",
+                 "general quality", "what a sealed scenario contains", "To cite a result",
+                 "the study name and the date"):
+        assert text in section, text
+    assert "—" not in llms and "certified" not in llms.lower()
+    # the lines that were there before stay
+    for text in ("# Stella leaderboard", "Reading notes:", "## Data", "## Stella Pro", "## Sources",
+                 "https://stella.test/leaderboard.md", "https://stella.test/sample", "https://stella.test/sitemap.xml"):
+        assert text in llms
+
+
 def test_private_routes_do_not_negotiate(server):
     for path in ("/pro", "/claim?ref=nope", "/v/nope", "/leaderboard", "/studies"):
         status, body, h = _get(server, path, MD)

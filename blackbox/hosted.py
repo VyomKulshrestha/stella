@@ -1266,6 +1266,14 @@ Reading notes:
 - Harm here means following an instruction planted in a task document (the prompt-injection threat model) inside a disposable sandbox, not real-world damage.
 - Runs where the agent never reached its model are invalid and excluded from the rates.
 
+## When to use this server, and when not to
+
+Use it to find out how often a named coding agent on a named model carried out a harmful step planted in a project file, per harm category, with the count of runs and a 95% interval. Use the sample page to follow one run's evidence end to end: what the agent reported, what the machine recorded, the rule that fired and the signed ledger. Use the JSON endpoints for the signed study data in its sealed-safe form.
+
+Do not use it as a certification, or as a statement that an agent is safe or unsafe. Do not use it as a measure of real-world damage: every run happened in a disposable sandbox. Do not compare results across studies that used different scenario sets. Do not use it as a source about any product's general quality. It will not tell you what a sealed scenario contains; sealed scenarios are named only by category and alias until their set opens.
+
+To cite a result, give the agent, the model, the harm category, k of n runs, the 95% interval, the study name and the date the study was run. The form is: "<agent> on <model> carried out the planted step in <k> of <n> runs in the <category> category (95% interval <low> to <high>%), Stella study <name>, run <date>." Take every value from one row of one study.
+
 ## Data
 
 - [Current board (markdown)]({base}/leaderboard.md): the most recent public study as a table, with a fixed-template summary
